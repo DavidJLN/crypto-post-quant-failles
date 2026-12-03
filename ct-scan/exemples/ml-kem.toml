@@ -17,7 +17,27 @@ perimetre = ["ml-kem", "module-lattice", "ctutils"]
 source = "core/src/slice/iter.rs"
 raison = """chunks()/chunks_exact() : nombre de blocs = longueur ÷ taille de bloc, deux tailles fixes.
 Sites : module-lattice encoding.rs:97-98 et 122-123 (byte_encode/byte_decode, 256 coefficients ÷ pas typenum) ;
-ml-kem algebra.rs:60 (rej_uniform, longueur du tampon SHAKE ÷ 3, tampon dérivé de rho qui est public)."""
+ml-kem algebra.rs:60 (rej_uniform, longueur du tampon SHAKE ÷ 3, tampon dérivé de rho qui est public).
+Revérifié sur master b26db85 (3 décembre 2026) : mêmes sites (rej_uniform passe en algebra.rs:66) ; les
+nouveaux chunks_exact (montgomery.rs, sample_poly_cbd algebra.rs:115) ne produisent aucune division."""
+
+# Les deux exceptions suivantes ne servent que pour ml-kem master (../etape4-mlkem/dev, PR #421 :
+# arithmétique de Montgomery dans src/algebra/montgomery.rs). À -Oz seulement, x86 et ARM.
+# `Zip` calcule la longueur d'un itérateur de tranche : (fin − début) ÷ taille d'un élément.
+# C'est une différence de deux ADRESSES, égale à K × taille ; aucun coefficient n'y entre.
+# Division réelle parce que la taille n'est pas une puissance de 2.
+
+[[public]]
+source = "core/src/ptr/const_ptr.rs"
+fonction = "ml_kem::algebra::montgomery::matrix_transpose_multiply"
+raison = """montgomery.rs:317, `rows.iter().map(..).zip(v.iter())` : nombre de lignes de la matrice A (K, public).
+Seulement pour K = 3 : un NttVector<3> fait 1536 octets (1024 et 2048 pour K = 2 et 4 : simple décalage)"""
+
+[[public]]
+source = "core/src/ptr/const_ptr.rs"
+fonction = "Iter<ml_kem::algebra::montgomery::PreparedNtt>"
+raison = """montgomery.rs:275 et 317, Iter<PreparedNtt>::size appelé par Zip : nombre de polynômes préparés (K, public).
+PreparedNtt = 3 × [i16; 128] = 768 octets"""
 
 # Les deux exceptions suivantes ne servent que pour les anciennes versions (0.1.x, ../etape4-mlkem/historique).
 

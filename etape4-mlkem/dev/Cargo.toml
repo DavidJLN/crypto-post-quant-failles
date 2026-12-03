@@ -1,0 +1,35 @@
+# Harness pour analyser ml-kem en DÉVELOPPEMENT (branche master de RustCrypto/KEMs, pas encore publiée).
+#
+# But : repérer une division sur un secret AVANT qu'elle ne sorte dans une version publiée.
+# Le commit visé contient la PR #421 (« optimize keygen, encaps and decaps », 17 novembre 2026) :
+# elle remplace l'arithmétique de module-lattice par de nouvelles réductions de Montgomery et de
+# Barrett sur 16 bits (src/algebra/montgomery.rs). C'est typiquement le genre de changement qui
+# peut réintroduire une division.
+#
+# Même API que ml-kem 0.3.4 : on réutilise le harness de ../actuel (mêmes fonctions exportées).
+
+[package]
+name = "harness-mlkem-dev"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../actuel/harness.rs"
+
+[dependencies]
+# `rev` = un commit précis, jamais une branche : `master` bouge, et un résultat d'analyse ne vaut
+# que pour le code exact qui a été analysé. Pour suivre master plus tard : changer ce hash ici et
+# dans [patch] ci-dessous, puis relancer les tests et le scan.
+ml-kem = { git = "https://github.com/RustCrypto/KEMs", rev = "b26db85a9b44e532a0167333ce34743b6886e22c", default-features = false }
+
+[dev-dependencies]
+# Référence indépendante (IntegrityChain) pour les tests : mêmes entrées => mêmes octets.
+fips203 = { version = "=0.5.0", default-features = false, features = ["ml-kem-512", "ml-kem-768", "ml-kem-1024"] }
+
+# Dans le dépôt KEMs, ml-kem utilise le module-lattice DU DÉPÔT (le workspace le « patche »).
+# Ce [patch] du dépôt ne s'applique pas chez nous : sans la ligne suivante, Cargo prendrait
+# module-lattice sur crates.io. On prend donc le même commit, pour analyser exactement ce que
+# les développeurs testent.
+[patch.crates-io]
+module-lattice = { git = "https://github.com/RustCrypto/KEMs", rev = "b26db85a9b44e532a0167333ce34743b6886e22c" }

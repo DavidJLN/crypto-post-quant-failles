@@ -137,6 +137,7 @@ rust-crypto/
 │
 ├── etape4-mlkem/          ← ÉTAPE 4 : premier passage sur une autre bibliothèque
 │   ├── actuel/               harness pour ml-kem 0.3.4 (keygen, encaps, decaps)
+│   ├── dev/                  même harness sur la branche master (dépôt git, commit figé)
 │   ├── historique/           harness pour ml-kem 0.1.x :
 │   │   ├── vuln/               → 0.1.0 (division type KyberSlash)
 │   │   └── fixed/              → 0.1.1 (corrigée)
@@ -540,6 +541,7 @@ Analyse de `ml-kem` (même matrice) :
 | **0.1.0** (vulnérable) | 0 suspect | 0 suspect | **`compress.rs:34`** (x86 et ARM) |
 | **0.1.1** (corrigée) | 0 suspect | 0 suspect | 0 suspect |
 | **0.3.4** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
+| **master b26db85** (non publiée, nouvelle arithmétique de Montgomery) | 0 suspect | 0 suspect | 0 suspect (4 longueurs de `zip` exceptées) |
 
 Même schéma que pour ml-dsa : la faille n'apparaît qu'en `opt-level=z`. Sur ARM, le compilateur a
 même déplacé une partie de la division dans un bout de code partagé sans nom (`OUTLINED_FUNCTION_11`).
@@ -618,7 +620,7 @@ disparu du code machine de la 0.7.11.
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅ (+ 4 témoins historiques en non-régression) | ✅ |
-| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅ ; reste les branches `master` (ml-kem, slh-dsa) et plusieurs versions de rustc | 🔶 |
+| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅ ; reste slh-dsa `master`, plusieurs versions de rustc, et la propagation du périmètre aux fonctions non inlinées | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 

@@ -9,6 +9,7 @@ Configuration : [`../ct-scan/exemples/ml-kem.toml`](../ct-scan/exemples/ml-kem.t
 ```
 etape4-mlkem/
 ├── actuel/              harness pour ml-kem 0.3.4 (dernière version, octobre 2026)
+├── dev/                 même harness, sur la branche master (commit b26db85, non publié)
 └── historique/          harness pour l'API 0.1.x, partagé par :
     ├── vuln/            ml-kem 0.1.0  (avril 2024, RETIRÉE de crates.io)
     └── fixed/           ml-kem 0.1.1  (juin 2024, « Fix potential Kyberslash attack »)
@@ -26,6 +27,7 @@ Nombre de **suspects** (après exceptions) :
 | 0.1.0 (vulnérable) | 0 | 0 | **1** | 0 | 0 | **2** |
 | 0.1.1 (corrigée) | 0 | 0 | 0 | 0 | 0 | 0 |
 | 0.3.4 (actuelle) | 0 | 0 | 0 | 0 | 0 | 0 |
+| master b26db85 (non publiée) | 0 | 0 | 0 (4 sans exception) | 0 | 0 | 0 (4 sans exception) |
 
 ### La faille de la 0.1.0
 
@@ -57,6 +59,55 @@ Ce que montre ct-scan :
 Empreintes des tests (`cargo test -- --nocapture`, ML-KEM-768, graine `[7; 64]`, m `[42; 32]`) :
 0.1.0 et 0.1.1 donnent `1f e0 35 17…`, la 0.3.4 donne `4a d5 26 78…`. La différence est normale : la
 0.1.x suit le **brouillon** FIPS 203 (août 2023), la 0.3.4 le standard final (août 2024).
+
+## La branche master (analyse du 3 décembre 2026)
+
+Pourquoi : repérer une division sur un secret **avant** qu'elle ne soit publiée. Depuis la 0.3.4, un
+seul commit change le code : la PR #421 (« optimize keygen, encaps and decaps », 17 novembre 2026).
+Elle remplace l'arithmétique de module-lattice par de nouvelles réductions de **Montgomery et Barrett
+sur 16 bits** (`src/algebra/montgomery.rs`, 462 lignes), sans les sélections `ctutils` qui gênaient la
+vectorisation. C'est exactement le genre de réécriture qui peut réintroduire une division.
+
+Comment :
+
+- `dev/Cargo.toml` prend ml-kem dans le dépôt git, **à un commit précis** (`rev = "b26db85…"`), jamais
+  à une branche (qui bouge). module-lattice est pris au même commit par un `[patch.crates-io]` : dans le
+  dépôt, ml-kem utilise le module-lattice du dépôt. Constat : il est identique à la 0.2.4 publiée.
+- `dev/tests/accord_fips203.rs` (écrit **avant** le scan) compare master à fips203 0.5.0, une
+  implémentation indépendante : clé publique, chiffré, secret partagé, et secret de rejet implicite
+  (chiffré abîmé), sur 25 entrées pour chacun des 3 jeux. Tout est identique, octet pour octet.
+- ct-scan a appris à lire les chemins des dépendances git (`~/.cargo/git/checkouts/…`). Il affiche
+  `ml-kem@b26db85/src/algebra.rs:66`. Avant, le fichier était pris pour du code « local ».
+
+Résultat : **aucune division sur un secret**. À -Oz seulement, 4 divisions par architecture, toutes
+du même type : `zip` d'itérateurs calcule leur longueur par `(fin − début) ÷ taille d'un élément`.
+
+| Où | Éléments | Pourquoi une vraie division |
+|---|---|---|
+| `montgomery.rs:317` `matrix_transpose_multiply` | `NttVector<3>` (lignes de la matrice A) | 1536 octets, pas une puissance de 2 (K = 2 et 4 : décalage) |
+| `montgomery.rs:275` et `317` | `PreparedNtt` | 3 × 128 × 2 = 768 octets |
+
+Le dividende est une différence de deux **adresses**, qui vaut K × taille : aucun coefficient n'y entre.
+Deux exceptions étroites (fichier `const_ptr.rs` **et** type de ml-kem) dans `ml-kem.toml`.
+
+### Ce que ct-scan ne voyait pas : fonctions non inlinées
+
+Parmi les « hors périmètre » d'ARM -Oz figurent des fonctions de `core` que le compilateur a gardées à
+part, par exemple `<ChunksExactMut<i16> as TrustedRandomAccessNoCoerce>::size`. Leur pile d'inlining
+ne contient pas ml-kem, donc ct-scan ne sait pas que ml-kem les appelle. Leurs appelants, retrouvés
+avec `llvm-objdump -dr` (relocations d'appel) :
+
+- `Zip<ChunksExact<u8>, ChunksExactMut<i16>>` : le nouveau `sample_poly_cbd` (`algebra.rs:115`), qui
+  échantillonne la clé **secrète**. Mais on n'y divise que des longueurs : tampon PRF (64·η) ÷ η, et 256 ÷ 4.
+- `Zip<Chunks<Elem>, ChunksMut<u8>>` et inverse : `byte_encode` / `byte_decode`, déjà connus.
+- `<[u8] as CtAssign>::ct_assign` (ctutils) semble appeler `Chunks<Elem>::size`. Ce nom est **trompeur** :
+  à -Oz, LLVM fusionne les fonctions dont le code machine est identique, et `Chunks<u8>::size` a le même
+  code que `Chunks<Elem>::size`. L'appel calcule `div_ceil(8, 1)` sur une longueur.
+- Le reste : sha3 et crypto-common (sérialisation d'un état de hachage), hors périmètre.
+
+Conclusion : rien de secret ici non plus, mais c'est un **angle mort de l'outil**, vérifié ici à la main.
+Amélioration à faire : propager le périmètre le long du graphe d'appels. Une fonction hors
+périmètre qui divise, appelée depuis le périmètre, devrait être signalée.
 
 ## Faux positifs écartés (exceptions « public »)
 

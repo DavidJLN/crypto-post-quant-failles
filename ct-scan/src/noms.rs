@@ -60,7 +60,8 @@ pub fn nom_court(complet: &str) -> String {
 pub struct Origine {
     /// Nom de la crate : "ml-dsa", "core", "sha3"... ou "local".
     pub krate: String,
-    /// Chemin raccourci pour l'affichage : "ml-dsa-0.1.0-rc.2/src/algebra.rs".
+    /// Chemin raccourci pour l'affichage : "ml-dsa-0.1.0-rc.2/src/algebra.rs" (crates.io)
+    /// ou "ml-kem@b26db85/src/algebra.rs" (dépôt git, au commit b26db85).
     pub court: String,
 }
 
@@ -76,6 +77,32 @@ pub fn origine(chemin: &str) -> Origine {
         if let Some((_, apres_index)) = reste.split_once('/') {
             let dossier = apres_index.split('/').next().unwrap_or("");
             return Origine { krate: nom_sans_version(dossier), court: apres_index.to_string() };
+        }
+    }
+
+    // Crate prise directement dans un dépôt git (code pas encore publié) :
+    //   ~/.cargo/git/checkouts/kems-4c9a1e0f2b3d5a67/b26db85/ml-kem/src/algebra.rs
+    //                          ^ dépôt-hash          ^ commit ^ crate (si workspace)
+    if let Some(i) = chemin.find("/git/checkouts/") {
+        let reste = &chemin[i + "/git/checkouts/".len()..];
+        let mut morceaux = reste.splitn(3, '/');
+        if let (Some(depot), Some(commit), Some(dans_le_depot)) = (morceaux.next(), morceaux.next(), morceaux.next()) {
+            // Le dossier de la crate est celui qui contient `src/`.
+            let (krate, fichier) = match dans_le_depot.split_once("/src/") {
+                // Workspace : « ml-kem/src/algebra.rs ». On garde le dernier dossier avant src
+                // (une crate peut être rangée dans un sous-dossier : « crates/ml-kem/src »).
+                Some((dossier, apres)) if !dans_le_depot.starts_with("src/") => {
+                    let nom = dossier.rsplit('/').next().unwrap_or(dossier);
+                    (nom.to_string(), format!("src/{apres}"))
+                }
+                // Le dépôt est la crate : « src/uint/shl.rs ». Nom = dépôt sans le hash de Cargo.
+                _ => {
+                    let nom = depot.rsplit_once('-').map_or(depot, |(n, _)| n);
+                    (nom.to_string(), dans_le_depot.to_string())
+                }
+            };
+            let court = format!("{krate}@{commit}/{fichier}");
+            return Origine { krate, court };
         }
     }
 
@@ -154,6 +181,34 @@ mod tests {
     #[test]
     fn etage_sans_fichier() {
         assert_eq!(etage("decompose", None, Some(3)), "decompose");
+    }
+
+    /// Dépendance git (`ml-kem = { git = "...", rev = "..." }`) dans un dépôt qui contient
+    /// plusieurs crates (workspace). Cargo extrait le dépôt dans :
+    ///   ~/.cargo/git/checkouts/<dépôt>-<hash>/<commit court>/<dossier de la crate>/src/...
+    /// La crate est le dossier juste avant `src` ; on affiche « crate@commit/src/... ».
+    #[test]
+    fn origine_git_workspace() {
+        let o = origine("/home/u/.cargo/git/checkouts/kems-4c9a1e0f2b3d5a67/b26db85/ml-kem/src/algebra/montgomery.rs");
+        assert_eq!(o.krate, "ml-kem");
+        assert_eq!(o.court, "ml-kem@b26db85/src/algebra/montgomery.rs");
+    }
+
+    /// Dépôt qui EST la crate (src/ directement sous le commit) : on prend le nom du dépôt,
+    /// sans le hash ajouté par Cargo (qui peut commencer par une lettre : on coupe au DERNIER tiret).
+    #[test]
+    fn origine_git_crate_seule() {
+        let o = origine("/home/u/.cargo/git/checkouts/crypto-bigint-ab12cd34ef56ab78/1a2b3c4/src/uint/shl.rs");
+        assert_eq!(o.krate, "crypto-bigint");
+        assert_eq!(o.court, "crypto-bigint@1a2b3c4/src/uint/shl.rs");
+    }
+
+    /// Le périmètre compare les noms de crate : une crate git doit s'y retrouver comme une crate crates.io.
+    #[test]
+    fn origine_git_meme_crate_que_registry() {
+        let git = origine("/home/u/.cargo/git/checkouts/kems-4c9a1e0f2b3d5a67/b26db85/module-lattice/src/encoding.rs");
+        let reg = origine("/home/u/.cargo/registry/src/index.crates.io-x/module-lattice-0.2.4/src/encoding.rs");
+        assert_eq!(normaliser_crate(&git.krate), normaliser_crate(&reg.krate));
     }
 
     #[test]

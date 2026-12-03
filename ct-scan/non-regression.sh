@@ -9,6 +9,7 @@
 #        0.1.0 : division par q dans compress       -> DOIT être trouvée (compress.rs:34)
 #        0.1.1 : corrigée (multiplication + décalage) -> rien ne doit être trouvé
 #        0.3.4 : version actuelle                   -> rien ne doit être trouvé
+#        master b26db85 (non publié)                -> rien ne doit être trouvé
 #
 #   3. fips203 (API « _vt » = variable time, annoncée comme telle par l'auteur)
 #        0.1.1 : nearest() divise par q / 2^d      -> DOIT être trouvée (helpers.rs)
@@ -104,6 +105,9 @@ doit_etre_propre etape2-mldsa/fixed           exemples/ml-dsa.toml
 doit_trouver     etape4-mlkem/historique/vuln  exemples/ml-kem.toml "ml-kem-0.1.0/src/compress.rs"
 doit_etre_propre etape4-mlkem/historique/fixed exemples/ml-kem.toml
 doit_etre_propre etape4-mlkem/actuel           exemples/ml-kem.toml
+# master (commit b26db85, PR #421 : Montgomery/Barrett 16 bits), pas encore publié. Ses seules
+# divisions à -Oz sont des longueurs d'itérateurs Zip sur des tableaux de K éléments (exceptées).
+doit_etre_propre etape4-mlkem/dev              exemples/ml-kem.toml
 
 # fips203 0.1.1 : nearest() divise par q / 2^d (helpers.rs:158-159). En 0.1.2 elle disparaît ; le
 # compilateur ajoute ailleurs des divisions « longueur ÷ 384 », vérifiées à la main dans le code
