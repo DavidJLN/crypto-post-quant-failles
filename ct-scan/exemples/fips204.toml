@@ -1,0 +1,52 @@
+# Configuration ct-scan pour fips204 (IntegrityChain, https://github.com/integritychain/fips204).
+#
+# Périmètre :
+#   - fips204 : tout le schéma (NTT, decompose, échantillonnage, encodage) est dans cette crate.
+#     Pas de `subtle` ici : la crate fait ses sélections en temps constant elle-même (masques).
+perimetre = ["fips204"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main dans le code source.
+# Vérifié sur fips204 0.5.0 + block-buffer 0.10.4, et 0.1.0 / 0.1.1 pour le témoin historique.
+
+[[public]]
+source = "fips204-"
+fonction = "use_hint"
+raison = """UseHint ne sert qu'à la VÉRIFICATION (ml_dsa.rs, verify) : h vient de la signature, r = A·z − c·t1·2^d
+est calculé à partir de la clé publique et de la signature. En 0.1.0 : `(r1 ± 1).rem_euclid(m)` avec m = (q−1)/(2γ2),
+et la division de decompose() inlinée dedans portent donc sur des données publiques"""
+
+[[public]]
+source = "fips204-"
+fonction = "verify_finish"
+raison = """Vérification : n'utilise que la clé publique, la signature et le message. En 0.1.1 : `(Q - 1) / (2 * gamma2)`
+(ml_dsa.rs:400) ; vérifié avec llvm-objdump sur aarch64 O3/Os/Oz (mov #8380416 ; sdiv par 2·γ2).
+NB : pas d'exception équivalente pour sign_finish (même division ml_dsa.rs:175 en 0.1.1) : cette fonction contient toute
+la boucle de signature, une exception sur son nom masquerait une vraie faille inlinée dedans. Il faudra une exception
+par numéro de ligne (étape 5)"""
+
+[[public]]
+source = "fips204-"
+fonction = "w1_encode"
+raison = """encodings.rs:347 (0.5.0) : `(Q - 1) / (2 * gamma2) - 1`. Dividende = constante du standard,
+diviseur = gamma2, paramètre PUBLIC du jeu ML-DSA-44/65/87 (passé en argument, pas en const générique :
+d'où une vraie idiv à tous les niveaux d'optimisation). Les coefficients secrets w1 ne sont jamais divisés"""
+
+[[public]]
+source = "fips204-0.5.0/src/encodings.rs"
+fonction = "OUTLINED_FUNCTION_5"
+raison = """aarch64 -Oz : la même division (encodings.rs:347) sortie par le compilateur dans une fonction
+partagée. Vérifié avec llvm-objdump : corps = `mov w9, #8380416 (Q-1) ; sdiv w8, w9, w8 ; sub w22, w8, #1`,
+seuls appelants = w1_encode::<4>, <6>, <8>. Le numéro peut changer avec une autre version de rustc :
+si cette exception ne s'applique plus, refaire la vérification"""
+
+[[public]]
+source = "block-buffer-"
+fonction = "split_blocks"
+raison = """Hachage SHAKE : data.len() ÷ taille de bloc (136 ou 168). Seule la LONGUEUR de l'entrée est divisée,
+jamais son contenu. Appelants : shake256_wiped (ξ‖k‖l, K‖rnd‖μ, ρ″‖n), rej_bounded_poly (ρ′‖r), g128_xof (ρ‖s‖r),
+h256_xof (pk, tr‖M′, μ‖w1) : longueurs fixées par le jeu de paramètres, ou longueur du message, publique"""
+
+[[public]]
+source = "block-buffer-"
+fonction = "to_blocks_mut"
+raison = "Lecture SHAKE128 dans rej_ntt_poly (ExpandA) : longueur du tampon de sortie ÷ 168. Longueur constante ; en plus, la matrice A dérive de rho qui est public"

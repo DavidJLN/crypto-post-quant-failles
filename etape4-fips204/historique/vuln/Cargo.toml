@@ -1,0 +1,24 @@
+# fips204 0.1.0 (décembre 2023, brouillon FIPS 204) : decompose() fait `rem_euclid(q)`, `mod_pm`
+# et `/ (2*GAMMA2)` sur des coefficients SECRETS. Commentaire de l'auteur dans le code :
+#   let rp = r.rem_euclid(QI); // TODO: Sensitive -- reduce_q32(r);
+# C'est le même algorithme que la faille ml-dsa GHSA-hcp2-x6j4-29j7 (étape 2).
+[package]
+name = "harness-fips204-vuln"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../harness.rs"
+
+[features]
+# En 0.1.0 une signature est une structure `Signature` (à convertir avec into_bytes) ;
+# à partir de 0.1.1 c'est directement un tableau d'octets. Le harness partagé choisit
+# la bonne écriture avec #[cfg(feature = "signature-struct")].
+default = ["signature-struct"]
+signature-struct = []
+
+[dependencies]
+fips204 = { version = "=0.1.0", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
+# Même version majeure que celle de fips204 0.1.x : c'est son trait RngCore qu'on implémente.
+rand_core = "0.6"

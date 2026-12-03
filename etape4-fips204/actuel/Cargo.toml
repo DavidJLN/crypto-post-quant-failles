@@ -1,0 +1,17 @@
+# Harness pour analyser fips204 (IntegrityChain) avec ct-scan.
+# Mêmes fonctions exportées que ../../etape2-mldsa (harness_mldsa{44,65,87}_sign), pour comparer
+# deux implémentations indépendantes du même standard FIPS 204.
+
+[package]
+name = "harness-fips204"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Sans « default-rng » (pas besoin du générateur aléatoire du système : tout est déterministe),
+# mais avec les trois jeux de paramètres.
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
