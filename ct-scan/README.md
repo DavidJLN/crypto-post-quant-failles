@@ -1,0 +1,120 @@
+# ct-scan
+
+Détecte, dans le **code machine compilé** de crates Rust, les instructions dont la durée
+dépend des données (phase 1 : divisions matérielles `div`/`idiv` sur x86_64, `udiv`/`sdiv` sur aarch64).
+Ces instructions peuvent créer des fuites temporelles (*timing side-channels*) quand elles
+traitent des secrets. Exemple réel : GHSA-hcp2-x6j4-29j7 dans `ml-dsa`.
+
+## Fonctionnement
+
+1. Un **harness** (voir `../etape2-mldsa`) appelle les fonctions de la crate avec des types
+   concrets, pour forcer la génération du code générique (monomorphisation).
+2. `scan-matrice.sh` compile ce harness pour plusieurs cibles (`x86_64`, `aarch64`) et plusieurs
+   niveaux d'optimisation (`3`, `s`, `z`), avec juste assez de DWARF pour retrouver les lignes source.
+3. `ct-scan` lit les `.rlib` (des archives de `.o`), désassemble chaque fonction (Capstone),
+   repère les instructions dangereuses et remonte à la **ligne source** et à la **pile d'inlining**
+   grâce au DWARF (gimli/addr2line). Il fait lui-même le travail de l'éditeur de liens sur les
+   sections DWARF (relocations), ce qui évite d'avoir à lier les binaires ARM.
+4. La configuration (`exemples/ml-dsa.toml`) définit le **périmètre** et les **exceptions** :
+   les divisions dont on a vérifié qu'elles ne portent que sur des données publiques.
+
+Chaque résultat est classé ainsi :
+
+| Statut | Signification |
+|---|---|
+| `SUSPECT` | à examiner : rien n'indique que les données soient publiques |
+| `public` | correspond à une exception documentée de la configuration |
+| `hors périmètre` | ne touche pas les crates étudiées |
+
+Code de sortie : `0` = aucun suspect, `1` = au moins un suspect, `2` = erreur.
+
+## Commandes (depuis WSL)
+
+```bash
+cd /mnt/c/Users/david/OneDrive/Bureau/Dev/rust-crypto/ct-scan
+
+# Analyser un harness dans toutes les configurations
+bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
+
+# Tout afficher (y compris public / hors périmètre)
+bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml --verbeux
+
+# Limiter les configurations
+CIBLES=aarch64-unknown-linux-gnu OPTS=z bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
+
+# Autre bibliothèque : ml-kem (périmètre ml-kem + module-lattice + ctutils)
+bash scan-matrice.sh ../etape4-mlkem/actuel exemples/ml-kem.toml
+
+# fips203 (périmètre fips203 + subtle)
+bash scan-matrice.sh ../etape4-fips203/actuel exemples/fips203.toml
+
+# fips204 (périmètre fips204)
+bash scan-matrice.sh ../etape4-fips204/actuel exemples/fips204.toml
+
+# fips205 (périmètre fips205, aucune exception)
+bash scan-matrice.sh ../etape4-fips205/actuel exemples/fips205.toml
+
+# libcrux (périmètre libcrux-ml-kem, libcrux-ml-dsa, libcrux-intrinsics, libcrux-secrets ;
+# le harness compile aussi les chemins AVX2 / NEON)
+bash scan-matrice.sh ../etape4-libcrux/actuel exemples/libcrux.toml
+
+# Tests de non-régression (13 harness) :
+#   à trouver : ml-dsa rc.2 (algebra.rs:67), ml-kem 0.1.0 (compress.rs:34), fips203 0.1.1 (helpers.rs),
+#               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées)
+#   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, fips203 0.5.0, fips204 0.5.0, fips205 0.5.0,
+#               libcrux 0.0.12
+#   corrigées : fips203 0.1.2 (plus rien dans helpers.rs), fips204 0.1.1 (plus rien dans
+#               high_low.rs / helpers.rs) ; d'autres suspects connus restent
+bash non-regression.sh
+
+# Tests unitaires
+cargo test
+```
+
+## Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `src/main.rs` | arguments, boucle d'analyse, regroupement, affichage |
+| `src/objet.rs` | lecture des archives/objets, relocations DWARF, pile d'inlining |
+| `src/regles.rs` | instructions considérées comme dangereuses, par architecture |
+| `src/noms.rs` | démanglage, décodage des constantes typenum, origine des fichiers source |
+| `src/config.rs` | lecture du fichier TOML (périmètre, exceptions) |
+
+## Limites connues (phase 1)
+
+- Ne détecte que les divisions. Les branchements et les accès mémoire qui dépendent d'un secret
+  demandent un suivi des données : c'est la phase 2.
+- Ne sait pas si une division porte sur un secret : c'est l'humain qui le décide et l'écrit
+  dans les exceptions.
+- Les exceptions s'appliquent par sous-chaîne : une exception trop large peut masquer un vrai problème.
+- Quand le compilateur garde une fonction générique de `core` séparée (ex. `Chunks::size`), la pile
+  d'inlining ne montre pas l'appelant : il faut retrouver les sites d'appel dans le code source
+  (`grep chunks`) et refaire cette vérification à chaque nouvelle version.
+- Sur ARM en `opt-level=z`, le compilateur regroupe du code identique dans des `OUTLINED_FUNCTION_n` :
+  le DWARF n'y donne que le fichier source, sans numéro de ligne. **Chaque `.o` numérote les siennes
+  à partir de 0** : pour retrouver les appelants, il faut chercher dans le même objet.
+- À haut niveau d'optimisation, le numéro de ligne du DWARF peut être faux (fips204 0.1.1 :
+  `(Q−1)/(2γ2)` attribuée à `core/src/result.rs:2176`). En cas de doute, lire le code machine.
+- Pour vérifier à la main sur x86, utiliser `llvm-objdump --x86-asm-syntax=intel` : en syntaxe AT&T
+  (par défaut), les divisions s'écrivent `divq` / `idivl` et une recherche de `div` les manque.
+- Une fonction générique sur un type du harness (ex. `sign_finish<…, Rejoueur>`) est compilée dans
+  la `.rlib` du **harness**, pas dans celle de la bibliothèque.
+- Le compilateur peut **ajouter** des divisions absentes du code source. Exemple : `ek.len() / 384`
+  pour vérifier d'un coup les bornes de `ek[384*i..384*(i+1)]` (fips203 0.1.2, `opt-level=z`). ct-scan
+  les signale, mais ne peut pas savoir que le dividende est une longueur : il faut le vérifier dans le
+  code machine (`llvm-objdump`, voir `../etape4-fips203/RESULTATS.md`). La phase 2 pourra le faire.
+- Les exceptions visent un fichier entier, sans numéro de ligne.
+- Quand une fonction manipule un secret mais que sa division porte sur une longueur (libcrux
+  `gamma1_deserialize`), donner **à la fois** `fonction` et un `source` étroit (le fichier exact de
+  la boucle). Une exception sur le seul nom de fonction masquerait une vraie faille inlinée dedans.
+- ct-scan ne cherche que les divisions entières **scalaires**. Pour du code vectoriel (AVX2, NEON),
+  vérifier à part qu'il n'y a pas d'autre forme de division : compter les mnémoniques contenant
+  `div` avec `llvm-objdump` (voir `../etape4-libcrux/RESULTATS.md`).
+- Une bibliothèque qui choisit son implémentation **à l'exécution** (libcrux : portable / AVX2 / NEON)
+  n'a dans son binaire que les implémentations activées par les features. Le harness doit les activer,
+  selon la cible, sinon elles ne sont pas analysées.
+- `scan-matrice.sh` analyse tous les `.rlib` du dossier de compilation : si on change les dépendances
+  d'un harness, d'anciens `.rlib` peuvent y rester. En cas de doute, supprimer
+  `~/cargo-target/scan/<nom-du-package>-*`. Ce dossier porte le nom du **package** Cargo du harness
+  (unique), pas celui de son dossier (`vuln`, `actuel`… se répètent).
