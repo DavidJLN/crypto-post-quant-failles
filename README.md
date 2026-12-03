@@ -1,0 +1,535 @@
+# rust-crypto : chasser les fuites temporelles dans la crypto post-quantique en Rust
+
+Ce projet cherche des **failles de sécurité invisibles dans le code source** : des endroits où le
+**temps de calcul** d'un programme cryptographique dépend de la clé secrète. Un attaquant qui
+chronomètre le programme peut alors, petit à petit, retrouver cette clé.
+
+On ne lit pas le code Rust : on lit **le code machine que le compilateur a réellement produit**,
+parce que c'est souvent le compilateur qui introduit le problème.
+
+> **Pas besoin de connaître Rust pour suivre.** Ce document explique les notions une par une.
+> Le code est commenté en français.
+
+---
+
+## Sommaire
+
+1. [Le point de départ : une vraie faille](#1-le-point-de-départ--une-vraie-faille)
+2. [Les notions à connaître](#2-les-notions-à-connaître)
+3. [Organisation du projet](#3-organisation-du-projet)
+4. [Installation](#4-installation)
+5. [Les étapes, une par une](#5-les-étapes-une-par-une)
+6. [Résultats obtenus](#6-résultats-obtenus)
+7. [Feuille de route](#7-feuille-de-route)
+8. [Pour aller plus loin](#8-pour-aller-plus-loin)
+
+---
+
+## 1. Le point de départ : une vraie faille
+
+En **janvier 2026**, une faille a été trouvée dans `ml-dsa`, l'implémentation Rust de l'algorithme
+de signature post-quantique ML-DSA, publiée par le projet RustCrypto.
+
+- **Le problème** : une fonction (`decompose`) faisait une **division** sur des valeurs calculées
+  à partir de la clé secrète. Or, sur beaucoup de processeurs, une division ne prend pas toujours
+  le même temps : sa durée dépend des nombres divisés. Le temps de signature trahissait donc
+  des informations sur la clé.
+- **Comment elle a été trouvée** : en lisant l'**assembleur** compilé, pas le code source.
+- **La correction** : remplacer la division par une **réduction de Barrett**, un calcul équivalent
+  fait uniquement avec des multiplications et des décalages, en temps constant.
+
+Liens :
+- l'avis de sécurité : [GHSA-hcp2-x6j4-29j7](https://github.com/RustCrypto/signatures/security/advisories/GHSA-hcp2-x6j4-29j7) (CVE-2026-22705) ;
+- la correction : [RustCrypto/signatures#1144](https://github.com/RustCrypto/signatures/pull/1144).
+
+**L'idée du projet** : construire un outil qui fait automatiquement ce travail de détective, sur
+plusieurs processeurs et plusieurs réglages du compilateur, puis l'utiliser sur d'autres bibliothèques.
+
+---
+
+## 2. Les notions à connaître
+
+### Rust et sa compilation
+
+| Terme | Explication |
+|---|---|
+| **Rust** | Langage compilé (comme C/C++), conçu pour éviter les erreurs de mémoire. Très utilisé en cryptographie. |
+| **Crate** | Une bibliothèque ou un programme Rust. Exemple : `ml-dsa` est une crate. On les télécharge depuis [crates.io](https://crates.io). |
+| **Cargo** | L'outil officiel de Rust : télécharge les crates, compile, lance les tests (`cargo build`, `cargo test`). |
+| **Cargo.toml** | Le fichier de description d'un projet : son nom, ses dépendances (les crates qu'il utilise). |
+| **Mode release** | Compilation optimisée (`cargo build --release`). C'est ce que les utilisateurs exécutent, donc ce qu'il faut analyser. |
+| **opt-level** | Le niveau d'optimisation : `3` = vitesse maximale (par défaut en release), `s` et `z` = taille minimale. **Le même code source peut être sûr dans un réglage et vulnérable dans un autre.** |
+| **Assembleur** | Le code machine sous forme lisible : les instructions que le processeur exécute (`add`, `mul`, `div`…). |
+| **x86_64 / aarch64** | Deux familles de processeurs : PC et serveurs Intel/AMD d'un côté, ARM (téléphones, Mac M1+, Raspberry Pi, serveurs) de l'autre. Le code machine est différent sur chacune. |
+| **Cible (target)** | La plateforme pour laquelle on compile, par exemple `aarch64-unknown-linux-gnu`. On peut compiler pour ARM depuis un PC : c'est la *compilation croisée*. |
+| **Générique** | Une fonction écrite une fois pour plusieurs types. `ml-dsa` est générique sur le niveau de sécurité (`MlDsa44`, `MlDsa65`, `MlDsa87`). |
+| **Monomorphisation** | Le compilateur ne produit le code machine d'une fonction générique que pour les types **réellement utilisés**. Sans programme qui appelle `sign` avec `MlDsa65`, il n'y a aucun code à analyser. |
+| **Harness** | Un petit programme « d'appui » qui appelle la bibliothèque avec des types concrets, pour forcer la génération du code. |
+| **Inlining** | Le compilateur recopie le corps d'une petite fonction dans celle qui l'appelle. La fonction « disparaît » dans le binaire. |
+| **DWARF** | Des informations de débogage ajoutées au binaire, qui relient chaque instruction à sa ligne de code source. Grâce à elles, l'outil peut dire « cette division vient de `algebra.rs:67` ». |
+| **Symbole / démanglage** | Dans le binaire, les noms de fonctions sont encodés de façon illisible (*mangling*). Le démanglage les rend lisibles. |
+
+### Fuites temporelles
+
+| Terme | Explication |
+|---|---|
+| **Canal auxiliaire** (*side-channel*) | Une fuite d'information par un effet physique (temps, consommation électrique, cache…), et non par le résultat du programme. |
+| **Fuite temporelle** (*timing side-channel*) | Le temps d'exécution dépend d'un secret. En mesurant des milliers d'exécutions, un attaquant reconstitue la clé. |
+| **Secret / public** | *Secret* : la clé privée et tout ce qui en est calculé. *Public* : ce que l'attaquant connaît déjà (message, clé publique, tailles des tableaux…). **Seuls les calculs sur des secrets posent problème.** |
+| **Temps constant** | Règle de programmation selon laquelle le temps de calcul ne dépend jamais des secrets. Sur des données secrètes, on évite : ① les **divisions**, ② les **`if`** (branchements), ③ les **accès `tableau[secret]`** (à cause du cache du processeur). |
+| **Réduction de Barrett** | Technique pour calculer `x / q` ou `x mod q` sans instruction de division : on multiplie par une constante précalculée, puis on décale. |
+| **Faux positif** | Une alerte de l'outil qui n'est pas une vraie faille. Exemple : une division sur la *taille* d'un tableau, qui est publique. |
+
+> **Analogie** : imaginez une serrure qui met un peu plus de temps à répondre « faux » quand le
+> premier chiffre du code est bon. En chronométrant, on trouve le code chiffre par chiffre.
+> C'est exactement le principe d'une fuite temporelle.
+
+### Cryptographie post-quantique (PQC)
+
+Un **ordinateur quantique** suffisamment puissant casserait RSA et les courbes elliptiques,
+qui protègent aujourd'hui Internet. La **cryptographie post-quantique** repose sur d'autres
+problèmes mathématiques, principalement les **réseaux euclidiens** (*lattices*), qui résistent
+aussi aux ordinateurs quantiques. En 2024, l'institut américain NIST a publié trois standards :
+
+| Standard | Algorithme | Rôle | Ancien nom |
+|---|---|---|---|
+| FIPS 203 | **ML-KEM** | échange de clé | Kyber |
+| FIPS 204 | **ML-DSA** | signature numérique | Dilithium |
+| FIPS 205 | **SLH-DSA** | signature numérique (à base de hachage) | SPHINCS+ |
+
+Ces algorithmes font beaucoup de calculs **modulo q**, avec des nombres comme 3329 (ML-KEM) ou
+8 380 417 (ML-DSA) qui ne sont pas des puissances de 2. La tentation d'utiliser `/` ou `%`
+y est donc forte, d'où des divisions, d'où des fuites. Des failles de ce type ont déjà été
+trouvées : **KyberSlash** (divisions dans Kyber, 2023-2024) et **Clangover** (le compilateur
+Clang a transformé du code sûr en code avec un `if`, 2024).
+
+---
+
+## 3. Organisation du projet
+
+```
+rust-crypto/
+├── README.md              ← ce fichier
+├── .cargo/config.toml     ← à créer soi-même (non versionné) : compilation hors de OneDrive (voir §4)
+│
+├── etape1-div/            ← ÉTAPE 1 : voir une division dans l'assembleur
+│   └── src/lib.rs            6 petites fonctions : division, Barrett, if, masque…
+│
+├── etape2-mldsa/          ← ÉTAPE 2 : retrouver la vraie faille à la main
+│   ├── harness.rs            appelle sign() de ml-dsa pour les 3 niveaux de sécurité
+│   ├── vuln/Cargo.toml       → utilise ml-dsa 0.1.0-rc.2 (vulnérable)
+│   ├── fixed/Cargo.toml      → utilise ml-dsa 0.1.0-rc.3 (corrigée)
+│   ├── chercher-divisions.sh recherche "à la main" (bash + grep)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+├── ct-scan/               ← ÉTAPE 3 : l'outil automatique
+│   ├── README.md             mode d'emploi détaillé de l'outil
+│   ├── src/                  le code du scanner (Rust)
+│   ├── exemples/ml-dsa.toml  configuration : périmètre + exceptions justifiées
+│   ├── exemples/ml-kem.toml  idem pour ml-kem
+│   ├── exemples/fips203.toml idem pour fips203
+│   ├── exemples/fips204.toml idem pour fips204
+│   ├── exemples/fips205.toml idem pour fips205 (sans aucune exception)
+│   ├── exemples/libcrux.toml idem pour libcrux (ML-KEM + ML-DSA)
+│   ├── scan-matrice.sh       compile et analyse dans toutes les configurations
+│   └── non-regression.sh     vérifie que l'outil détecte toujours les failles connues
+│
+├── etape4-mlkem/          ← ÉTAPE 4 : premier passage sur une autre bibliothèque
+│   ├── actuel/               harness pour ml-kem 0.3.4 (keygen, encaps, decaps)
+│   ├── historique/           harness pour ml-kem 0.1.x :
+│   │   ├── vuln/               → 0.1.0 (division type KyberSlash)
+│   │   └── fixed/              → 0.1.1 (corrigée)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+├── etape4-fips203/        ← ÉTAPE 4 (suite) : une autre implémentation de ML-KEM
+│   ├── actuel/               harness pour fips203 0.5.0
+│   ├── historique/           harness pour fips203 0.1.x (vuln = 0.1.1, fixed = 0.1.2)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+├── etape4-fips204/        ← ÉTAPE 4 (suite) : une autre implémentation de ML-DSA
+│   ├── actuel/               harness pour fips204 0.5.0
+│   ├── historique/           harness pour fips204 0.1.x (vuln = 0.1.0, fixed = 0.1.1)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+├── etape4-fips205/        ← ÉTAPE 4 (suite) : SLH-DSA, signature à base de hachage
+│   ├── actuel/               harness pour fips205 0.5.0 (les 12 jeux de paramètres)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+└── etape4-libcrux/        ← ÉTAPE 4 (suite) : libcrux (Cryspen), en partie vérifiée formellement
+    ├── actuel/               harness pour libcrux-ml-kem + libcrux-ml-dsa 0.0.12 (portable + AVX2 / NEON)
+    └── RESULTATS.md          ce qu'on a trouvé
+```
+
+---
+
+## 4. Installation
+
+### Pourquoi Linux (WSL) ?
+
+Le projet se **compile sous Linux**, via **WSL** (le Linux intégré à Windows) :
+- les outils de la phase 2 (Valgrind) n'existent que sous Linux ;
+- les binaires Linux (format ELF) sont les plus simples à analyser.
+
+Les **fichiers source** restent dans le dossier Windows (visibles dans l'Explorateur et
+sauvegardés par OneDrive). Les **fichiers compilés** (des milliers, régénérables) vont dans WSL,
+hors de OneDrive, grâce à un fichier `.cargo/config.toml` à la racine du projet.
+
+Ce fichier contient un chemin propre à chaque machine : il **n'est pas dans le dépôt Git**
+(`.gitignore`). Chacun le crée une fois, avant la première compilation, voir
+[« Créer la configuration Cargo »](#créer-la-configuration-cargo-avant-toute-compilation) plus bas.
+
+### Mise en place (une seule fois)
+
+Dans PowerShell :
+
+```powershell
+# 1. WSL avec Ubuntu (si pas déjà installé ; redémarrage nécessaire)
+wsl --install -d Ubuntu
+
+# 2. Outils de compilation C (nécessaires à la bibliothèque Capstone)
+wsl -e bash -lc "sudo apt update && sudo apt install -y build-essential curl python3"
+
+# 3. Rust (installeur officiel rustup)
+wsl -e bash -lc "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+
+# 4. La cible ARM et l'outil d'affichage d'assembleur
+wsl -e bash -lc "source ~/.cargo/env && rustup target add aarch64-unknown-linux-gnu && cargo install cargo-show-asm"
+```
+
+Versions utilisées pour les résultats ci-dessous : **rustc 1.100.1**, Ubuntu sous WSL 2.
+
+### Ouvrir un terminal dans le projet
+
+```bash
+wsl
+cd /mnt/c/chemin/vers/le/projet
+```
+
+(`/mnt/c/...` est la façon dont Linux voit le disque `C:` de Windows.)
+
+### Créer la configuration Cargo (avant toute compilation)
+
+Depuis ce terminal WSL, à la racine du projet, **une seule fois** :
+
+```bash
+mkdir -p .cargo
+cat > .cargo/config.toml <<EOF
+# Fichiers compilés dans WSL, hors de OneDrive (plus rapide, pas de synchronisation inutile).
+# Propre à cette machine : ce fichier n'est pas versionné (voir .gitignore).
+[build]
+target-dir = "$HOME/cargo-target/rust-crypto"
+EOF
+cat .cargo/config.toml    # vérifier : le chemin doit commencer par /home/<votre nom>/
+```
+
+Cargo ne comprend ni `~` ni `$HOME` dans ce fichier : il lui faut un chemin **complet**. C'est
+le terminal qui remplace `$HOME` par le vrai chemin au moment où il écrit le fichier.
+
+Si on oublie cette étape, tout fonctionne quand même, mais chaque dossier compilé reçoit un
+sous-dossier `target/` dans OneDrive. Git l'ignore, mais OneDrive le synchronise inutilement.
+Les scripts de `ct-scan` (`scan-matrice.sh`, `non-regression.sh`) ne dépendent pas de ce fichier :
+ils choisissent eux-mêmes leur dossier de compilation (`~/cargo-target/scan/`).
+
+---
+
+## 5. Les étapes, une par une
+
+### Étape 1 : voir une division de ses propres yeux
+
+**But** : comprendre ce que le compilateur fait d'une division, avant de chercher quoi que ce soit.
+
+```bash
+cd etape1-div
+cargo test --release      # vérifie que Barrett donne le même résultat que %
+
+# Affiche l'assembleur d'une fonction, réglage "taille minimale"
+CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo asm --lib --release --simplify decompose_naif
+
+# Même chose en réglage "vitesse", puis pour ARM
+CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo asm --lib --release --simplify decompose_naif
+CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo asm --lib --release --simplify --target aarch64-unknown-linux-gnu decompose_naif
+```
+
+**Ce qu'on observe** pour `r / 523776` (la division de ML-DSA) :
+
+| | `opt-level=3` | `opt-level=z` |
+|---|---|---|
+| x86_64 | `mul` (multiplication : **sûr**) | `div ecx` (**fuite**) |
+| aarch64 | `umulh` (**sûr**) | `udiv w0, w0, w8` (**fuite**) |
+
+**Le même code source** donne un binaire sûr ou vulnérable selon un simple réglage. C'est pour ça
+qu'on analyse le binaire et pas le code source. La version Barrett, elle, ne contient jamais de
+division, quel que soit le réglage.
+
+### Étape 2 : retrouver la vraie faille à la main
+
+**But** : vérifier sur la vraie bibliothèque `ml-dsa` qu'on sait retrouver la faille connue.
+
+```bash
+cd etape2-mldsa
+(cd vuln && cargo test --release)    # signe un message, vérifie la signature
+(cd fixed && cargo test --release)   # même chose avec la version corrigée
+bash chercher-divisions.sh           # cherche les divisions dans 8 configurations
+```
+
+Les deux versions produisent **exactement la même signature** : la correction change la façon de
+calculer, pas le résultat. Les détails sont dans [`etape2-mldsa/RESULTATS.md`](etape2-mldsa/RESULTATS.md).
+
+### Étape 3 : l'outil automatique `ct-scan`
+
+**But** : automatiser l'étape 2, de façon fiable et lisible.
+
+```bash
+cd ct-scan
+cargo test                                                         # tests unitaires
+bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml     # analyse complète
+bash non-regression.sh                                             # vuln détectée, fixed propre
+```
+
+**Comment il fonctionne :**
+
+```
+   harness (etape2-mldsa)
+          │  cargo build --release, pour chaque cible × opt-level
+          ▼
+   fichiers .rlib (archives de code machine + DWARF)
+          │  ct-scan
+          ▼
+   1. désassembler chaque fonction            (bibliothèque Capstone)
+   2. repérer div / idiv / udiv / sdiv        (src/regles.rs)
+   3. retrouver la ligne source et l'inlining (DWARF, bibliothèques gimli/addr2line)
+   4. classer : SUSPECT / public / hors périmètre  (exemples/ml-dsa.toml)
+          ▼
+   rapport + code de sortie (0 = rien, 1 = suspect)
+```
+
+**Exemple de sortie :**
+
+```
+[SUSPECT] division entière (x86_64) — ml-dsa-0.1.0-rc.2/src/algebra.rs:67
+    instruction : div ecx
+    dans        : <Elem<BaseField> as Decompose>::decompose::<523776>
+    pourquoi    : la durée de DIV/IDIV dépend de la valeur des opérandes sur de nombreux processeurs x86
+```
+
+**Le fichier de configuration** liste les divisions examinées à la main et jugées sans danger.
+Chaque exception doit être **justifiée**, pour qu'on puisse relire et contester ce choix :
+
+```toml
+perimetre = ["ml-dsa"]
+
+[[public]]
+source = "core/src/iter/adapters/step_by.rs"
+raison = "NTT : le pas de boucle 2*len est un compteur, indépendant de la clé"
+```
+
+Le mode d'emploi complet est dans [`ct-scan/README.md`](ct-scan/README.md).
+
+### Étape 4 : passer à `ml-kem`
+
+**But** : utiliser l'outil sur une bibliothèque qu'on n'a pas étudiée pour le concevoir.
+
+```bash
+(cd etape4-mlkem/actuel && cargo test --release)                    # le harness fonctionne
+cd ct-scan
+bash scan-matrice.sh ../etape4-mlkem/actuel exemples/ml-kem.toml    # version actuelle
+bash scan-matrice.sh ../etape4-mlkem/historique/vuln exemples/ml-kem.toml
+```
+
+Deux découvertes en chemin :
+- l'arithmétique de ml-kem 0.3 a été déplacée dans une crate à part, **`module-lattice`**, qu'il faut
+  ajouter au périmètre. Sinon l'outil ne regarde plus le code intéressant ;
+- la toute première version, **ml-kem 0.1.0**, contenait une vraie division sur un secret (le même
+  défaut que KyberSlash), corrigée en 0.1.1. Elle sert maintenant de **deuxième témoin** au test de
+  non-régression. Cette version a été retirée de crates.io (*yanked*), mais on peut encore la forcer
+  avec `cargo update -p ml-kem --precise 0.1.0`.
+
+Les détails sont dans [`etape4-mlkem/RESULTATS.md`](etape4-mlkem/RESULTATS.md).
+
+### Étape 4 (suite) : `fips203`, une deuxième implémentation de ML-KEM
+
+**But** : comparer deux équipes qui implémentent le même standard.
+
+```bash
+(cd etape4-fips203/actuel && cargo test --release)   # 6 tests, dont l'accord avec ml-kem
+cd ct-scan
+bash scan-matrice.sh ../etape4-fips203/actuel exemples/fips203.toml
+```
+
+À partir d'ici, les tests sont **écrits avant le code** : on lance `cargo test`, on constate l'échec
+(les fonctions n'existent pas encore), puis on écrit le code jusqu'à ce que tout passe. Un des tests
+compare le secret obtenu avec celui de `ml-kem`. Avec les mêmes entrées, deux implémentations
+correctes de FIPS 203 doivent donner le même résultat.
+
+Ce qu'on y apprend : le compilateur peut **ajouter** des divisions absentes du code source. Ici,
+`longueur ÷ 384` sert à vérifier des bornes de tableaux. Voir [`etape4-fips203/RESULTATS.md`](etape4-fips203/RESULTATS.md).
+
+### Étape 4 (suite) : `fips204`, une deuxième implémentation de ML-DSA
+
+**But** : vérifier si le défaut d'origine (la division dans `decompose`) existe aussi chez une
+autre équipe.
+
+```bash
+(cd etape4-fips204/actuel && cargo test --release)   # 6 tests, dont l'accord avec ml-dsa
+cd ct-scan
+bash scan-matrice.sh ../etape4-fips204/actuel exemples/fips204.toml
+bash scan-matrice.sh ../etape4-fips204/historique/vuln exemples/fips204.toml
+```
+
+Avec les mêmes entrées, fips204 0.5.0 et ml-dsa rc.3 produisent **la même signature, octet pour
+octet**. Et la toute première version, fips204 0.1.0, avait bien le même défaut que ml-dsa rc.2,
+visible **dès `opt-level=3`**, parce que le diviseur y arrive en argument d'une fonction non inlinée.
+Voir [`etape4-fips204/RESULTATS.md`](etape4-fips204/RESULTATS.md).
+
+### Étape 4 (suite) : `fips205`, SLH-DSA (signature à base de hachage)
+
+**But** : voir ce que donne l'outil sur un schéma qui n'a presque pas d'arithmétique.
+
+```bash
+(cd etape4-fips205/actuel && cargo test --release)   # 7 tests, dont l'accord avec slh-dsa (RustCrypto)
+cd ct-scan
+bash scan-matrice.sh ../etape4-fips205/actuel exemples/fips205.toml
+```
+
+La référence indépendante, `slh-dsa`, est ici une *dev-dependency* : elle sert aux tests et n'entre
+pas dans l'analyse. Résultat : **0 suspect sans aucune exception**, une première, confirmée en
+comptant les divisions directement dans le code machine. Voir [`etape4-fips205/RESULTATS.md`](etape4-fips205/RESULTATS.md).
+
+### Étape 4 (suite) : `libcrux`, du code vérifié formellement
+
+**But** : voir si une preuve formelle sur le code source protège aussi le code machine.
+
+```bash
+(cd etape4-libcrux/actuel && cargo test --release)   # 14 tests, dont l'accord avec fips203 / fips204
+cd ct-scan
+bash scan-matrice.sh ../etape4-libcrux/actuel exemples/libcrux.toml
+```
+
+Deux nouveautés :
+- libcrux contient **trois implémentations** de chaque calcul : portable, AVX2 (x86) et NEON (ARM),
+  choisies à l'exécution. Pour les analyser, le `Cargo.toml` active les features `simd256` /
+  `simd128` **selon la cible** (`[target.'cfg(target_arch = "x86_64")'.dependencies]`) ;
+- les annotations de preuve (`hax_lib::fstar!(…)`) contiennent des `%` et des `/`, mais le compilateur
+  Rust les ignore. Seul le code machine dit la vérité.
+
+Résultat : à `-Oz`, le compilateur produit bien des `div` dans ce code prouvé, jusqu'à 25 par
+configuration. Elles sont **toutes sans danger** (compteurs de boucle, longueurs, indices de la
+matrice publique), mais il a fallu le vérifier une par une dans le code machine. Voir
+[`etape4-libcrux/RESULTATS.md`](etape4-libcrux/RESULTATS.md).
+
+---
+
+## 6. Résultats obtenus
+
+Analyse de `ml-dsa` : 2 versions × 2 architectures × 3 niveaux d'optimisation.
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **vulnérable** (0.1.0-rc.2) | 0 suspect | 0 suspect | **1 suspect : `algebra.rs:67`** (x86 et ARM) |
+| **corrigée** (0.1.0-rc.3) | 0 suspect | 0 suspect | 0 suspect |
+
+**Ce qu'on en retient :**
+
+1. **L'outil retrouve la faille connue**, à la bonne ligne, sur les deux architectures.
+2. **La correction est efficace** : plus aucune division suspecte, quel que soit le réglage.
+3. **Avec rustc 1.100, la faille n'apparaît qu'en `opt-level=z`.** Dans les autres réglages,
+   le compilateur remplace de lui-même la division par une multiplication. Ce n'est pas garanti :
+   une autre version du compilateur, un autre processeur ou un autre contexte peut changer ça.
+   C'est pour ça que le code doit être sûr **par construction**.
+4. **Les faux positifs existent**, mais ils s'expliquent : toutes les autres divisions portent sur
+   des **longueurs** (taille d'un tableau, pas d'une boucle, découpage des blocs SHA-3).
+5. **Point à surveiller** : même corrigée, `decompose` contient un `if` sur une donnée secrète
+   (`if r_plus - r0 == Q - 1`). Il faudra vérifier en phase 2 s'il devient un vrai saut.
+
+Analyse de `ml-kem` (même matrice) :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **0.1.0** (vulnérable) | 0 suspect | 0 suspect | **`compress.rs:34`** (x86 et ARM) |
+| **0.1.1** (corrigée) | 0 suspect | 0 suspect | 0 suspect |
+| **0.3.4** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
+
+Même schéma que pour ml-dsa : la faille n'apparaît qu'en `opt-level=z`. Sur ARM, le compilateur a
+même déplacé une partie de la division dans un bout de code partagé sans nom (`OUTLINED_FUNCTION_11`).
+Seule une analyse du code machine peut le voir.
+
+Analyse de `fips203` :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **0.1.1** (API `_vt` : « temps variable » annoncé) | 0 suspect | **`helpers.rs:158`** | **`helpers.rs:158`** |
+| **0.1.2** | 0 suspect | 0 suspect | faux positifs ajoutés par le compilateur (`longueur ÷ 384`) |
+| **0.5.0** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
+
+**Bilan des deux implémentations actuelles de ML-KEM** (ml-kem 0.3.4 et fips203 0.5.0) : aucune
+division matérielle sur un secret. La prochaine question porte sur les branchements et les accès
+mémoire, c'est-à-dire la phase 2.
+
+Analyse de `fips204` (nombre de suspects, x86 / ARM) :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **0.1.0** (décembre 2023) | **1 / 1 : `mod_pm`** | **1 / 1** | **12 / 11 : `decompose`, `mod_pm`, `infinity_norm`, `b % 5`** |
+| **0.1.1** | 3 / 3 faux positifs (*) | 3 / 3 (*) | **`b % 5`** (`_vt`) + faux positifs (*) |
+| **0.5.0** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
+
+(*) `(Q−1)/(2γ2)` dans `sign_finish`, vérifié dans le code machine. Une exception par ligne serait
+nécessaire, et ct-scan ne sait pas encore le faire (étape 5).
+
+**Bilan des deux implémentations actuelles de ML-DSA** (ml-dsa rc.3 et fips204 0.5.0) : aucune
+division matérielle sur un secret.
+
+Analyse de `fips205` 0.5.0 (SLH-DSA, 12 jeux de paramètres) : **0 suspect** dans les 6
+configurations, **sans aucune exception**. Aucune version n'a jamais divisé de secret : on n'y
+trouve que des `/ 2` sur des indices d'arbre, qui sont publics.
+
+Analyse de `libcrux` 0.0.12 (ML-KEM + ML-DSA, chemins portable et AVX2 / NEON), nombre de suspects
+x86 / ARM :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **sans exception** | 2 / 1 (`xy` : indice de la matrice A) | 2 / 1 | 21 / 25 |
+| **avec les 8 exceptions vérifiées** | 0 | 0 | 0 |
+
+Le cas le plus intéressant : une division **au milieu du tirage du bruit secret** de ML-KEM
+(`sampling.rs:255`). Le code machine montre qu'elle porte sur le compteur de boucle (0, 6, 12, 18),
+jamais sur le bruit. **Bilan des trois implémentations de ML-KEM et des trois de ML-DSA** (RustCrypto,
+IntegrityChain, Cryspen) : aucune division matérielle sur un secret, et les mêmes octets en sortie.
+
+---
+
+## 7. Feuille de route
+
+| Étape | Contenu | État |
+|---|---|:-:|
+| 0 | Installation (WSL, Rust, cible ARM) | ✅ |
+| 1 | Voir une division dans l'assembleur | ✅ |
+| 2 | Reproduire la faille ml-dsa à la main | ✅ |
+| 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
+| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `libcrux` ✅ (+ 3 témoins historiques en non-régression) ; reste `slh-dsa` | 🔶 |
+| 5 | Durcir l'outil : sortie SARIF (GitHub), plusieurs versions de rustc, exceptions par numéro de ligne | ⏳ |
+| 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
+| 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
+
+**Points chauds à examiner en priorité** dans la crypto post-quantique :
+- **ML-KEM** : la compression (`round(2^d / q · x)`, division par q : c'est KyberSlash), le
+  décodage du message (Clangover) et la comparaison lors de la décapsulation ;
+- **ML-DSA** : `Decompose`, `MakeHint` / `UseHint` et les tests de norme (une boucle qui s'arrête
+  au premier coefficient trop grand révèle sa position).
+
+**Bonne pratique en cas de découverte** : une faille trouvée dans une bibliothèque se signale
+**en privé** aux mainteneurs (via l'onglet *Security* du dépôt GitHub), jamais dans une issue
+publique, pour leur laisser le temps de corriger.
+
+---
+
+## 8. Pour aller plus loin
+
+- [Le livre officiel de Rust](https://doc.rust-lang.org/book/) (existe en français : [« Le langage de programmation Rust »](https://jimskapt.github.io/rust-book-fr/))
+- [Compiler Explorer](https://godbolt.org/) : voir l'assembleur de n'importe quel code Rust dans le navigateur
+- [KyberSlash](https://kyberslash.cr.yp.to/) : la famille de failles « division dans Kyber »
+- Standards NIST : [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) (ML-KEM),
+  [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) (ML-DSA),
+  [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final) (SLH-DSA)
+- Outils proches, pour comparaison : *dudect* (mesure statistique), *ctgrind* / *TIMECOP*
+  (suivi des secrets avec Valgrind), *haybale-pitchfork* (analyse symbolique pour Rust)

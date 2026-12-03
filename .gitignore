@@ -1,0 +1,6 @@
+# Configuration Cargo propre à chaque machine (chemin du dossier de compilation dans WSL) :
+# chacun crée la sienne, voir README.md, section « Mise en place ».
+.cargo/
+
+# Fichiers compilés, si on compile un jour sans la configuration ci-dessus.
+target/

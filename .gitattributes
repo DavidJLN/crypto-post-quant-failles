@@ -1,0 +1,4 @@
+# Fins de ligne : les scripts bash sont exécutés dans WSL (Linux), qui exige LF.
+# Sans cette règle, Git sous Windows peut les convertir en CRLF, et bash échoue alors
+# avec des erreurs étranges (« $'\r': command not found »).
+*.sh text eol=lf
