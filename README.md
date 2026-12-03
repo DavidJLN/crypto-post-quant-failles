@@ -130,6 +130,7 @@ rust-crypto/
 │   ├── exemples/fips203.toml idem pour fips203
 │   ├── exemples/fips204.toml idem pour fips204
 │   ├── exemples/fips205.toml idem pour fips205 (sans aucune exception)
+│   ├── exemples/slh-dsa.toml idem pour slh-dsa
 │   ├── exemples/libcrux.toml idem pour libcrux (ML-KEM + ML-DSA)
 │   ├── scan-matrice.sh       compile et analyse dans toutes les configurations
 │   └── non-regression.sh     vérifie que l'outil détecte toujours les failles connues
@@ -153,6 +154,10 @@ rust-crypto/
 │
 ├── etape4-fips205/        ← ÉTAPE 4 (suite) : SLH-DSA, signature à base de hachage
 │   ├── actuel/               harness pour fips205 0.5.0 (les 12 jeux de paramètres)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+├── etape4-slhdsa/         ← ÉTAPE 4 (suite) : une autre implémentation de SLH-DSA (RustCrypto)
+│   ├── actuel/               harness pour slh-dsa 0.2.0-rc.5 (les 12 jeux de paramètres)
 │   └── RESULTATS.md          ce qu'on a trouvé
 │
 └── etape4-libcrux/        ← ÉTAPE 4 (suite) : libcrux (Cryspen), en partie vérifiée formellement
@@ -395,6 +400,21 @@ La référence indépendante, `slh-dsa`, est ici une *dev-dependency* : elle ser
 pas dans l'analyse. Résultat : **0 suspect sans aucune exception**, une première, confirmée en
 comptant les divisions directement dans le code machine. Voir [`etape4-fips205/RESULTATS.md`](etape4-fips205/RESULTATS.md).
 
+### Étape 4 (suite) : `slh-dsa`, une deuxième implémentation de SLH-DSA
+
+**But** : refaire l'analyse de fips205 sur une autre équipe, et terminer la vérification croisée.
+
+```bash
+(cd etape4-slhdsa/actuel && cargo test --release)   # 6 tests, dont l'accord avec fips205 sur les 12 jeux
+cd ct-scan
+bash scan-matrice.sh ../etape4-slhdsa/actuel exemples/slh-dsa.toml
+```
+
+Même standard, mêmes signatures, mais pas le même binaire. slh-dsa découpe sa signature avec
+`chunks_exact_mut(taille)`, et le compilateur y laisse des divisions `longueur ÷ taille` à `-Oz`.
+Elles sont sans danger, mais il faut 6 exceptions, contre 0 pour fips205. Voir
+[`etape4-slhdsa/RESULTATS.md`](etape4-slhdsa/RESULTATS.md).
+
 ### Étape 4 (suite) : `libcrux`, du code vérifié formellement
 
 **But** : voir si une preuve formelle sur le code source protège aussi le code machine.
@@ -483,6 +503,11 @@ Analyse de `fips205` 0.5.0 (SLH-DSA, 12 jeux de paramètres) : **0 suspect** dan
 configurations, **sans aucune exception**. Aucune version n'a jamais divisé de secret : on n'y
 trouve que des `/ 2` sur des indices d'arbre, qui sont publics.
 
+Analyse de `slh-dsa` 0.2.0-rc.5 (RustCrypto) : sans exception, 0 / 0 / 32 suspects sur x86 (O3 / Os
+/ Oz) et 6 / 0 / 10 sur ARM, **tous** dans l'écriture de la signature en octets (`write_to` :
+longueur ÷ taille de bloc). Avec les 6 exceptions vérifiées : **0 suspect**. Les deux
+implémentations de SLH-DSA (fips205 et slh-dsa) donnent la même signature sur les 12 jeux.
+
 Analyse de `libcrux` 0.0.12 (ML-KEM + ML-DSA, chemins portable et AVX2 / NEON), nombre de suspects
 x86 / ARM :
 
@@ -506,7 +531,7 @@ IntegrityChain, Cryspen) : aucune division matérielle sur un secret, et les mê
 | 1 | Voir une division dans l'assembleur | ✅ |
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
-| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `libcrux` ✅ (+ 3 témoins historiques en non-régression) ; reste `slh-dsa` | 🔶 |
+| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅ (+ 3 témoins historiques en non-régression) | ✅ |
 | 5 | Durcir l'outil : sortie SARIF (GitHub), plusieurs versions de rustc, exceptions par numéro de ligne | ⏳ |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |

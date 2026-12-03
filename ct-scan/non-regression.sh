@@ -22,6 +22,8 @@
 #
 #   5. fips205 (SLH-DSA, à base de hachage : pas d'arithmétique modulaire)
 #        0.5.0 : version actuelle                   -> rien ne doit être trouvé (sans exception)
+#      slh-dsa (RustCrypto, même standard)
+#        0.2.0-rc.5 : version actuelle              -> rien ne doit être trouvé (exceptions : écriture de la signature)
 #
 #   6. libcrux (Cryspen : ML-KEM + ML-DSA, chemins portable + AVX2 / NEON)
 #        0.0.12 : version actuelle                  -> rien ne doit être trouvé (8 exceptions vérifiées)
@@ -119,6 +121,10 @@ doit_etre_propre etape4-fips204/actuel           exemples/fips204.toml
 # (0.1.0 est vide ; ensuite seulement des / 2, % 2^h et des constantes). Pas de témoin historique :
 # on vérifie seulement que la version actuelle reste propre, SANS aucune exception.
 doit_etre_propre etape4-fips205/actuel           exemples/fips205.toml
+
+# slh-dsa (RustCrypto) : les seules divisions sont « longueur ÷ taille de bloc » dans les write_to
+# (écriture de la signature, publique), vérifiées dans le code machine. Pas de témoin historique.
+doit_etre_propre etape4-slhdsa/actuel            exemples/slh-dsa.toml
 
 # libcrux 0.0.12 : les divisions restantes portent sur des compteurs de boucle, des longueurs, des indices
 # de matrice ou la clé publique (vérifiées dans le code machine, voir exemples/libcrux.toml). Pas de témoin

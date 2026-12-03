@@ -1,0 +1,57 @@
+# Configuration de ct-scan pour slh-dsa (RustCrypto, SLH-DSA / FIPS 205), version 0.2.0-rc.5.
+#
+# Périmètre : slh-dsa seule. Ses dépendances sont du hachage (sha2, sha3, hmac, digest), hors
+# périmètre comme pour fips205, et hybrid-array (des tableaux de taille fixée par un type :
+# aucune arithmétique sur les données).
+#
+# NB : les fonctions de slh-dsa sont génériques sur le jeu de paramètres P. Elles sont donc
+# compilées dans la .rlib du HARNESS (où P est choisi), pas dans celle de slh-dsa.
+perimetre = ["slh-dsa"]
+
+# Exceptions : toutes concernent l'ÉCRITURE DE LA SIGNATURE en octets (fonctions `write_to` de
+# fors.rs, hypertree.rs, wots.rs, xmss.rs). Chacune découpe le tampon de sortie avec
+# `chunks_exact_mut(taille)` (+ `.zip()`) : seule la LONGUEUR du tampon est divisée par une taille
+# fixée par le jeu de paramètres (N, taille d'une signature XMSS ou FORS). Ce qui est copié dedans
+# est le contenu de la signature, PUBLIC une fois émise. Vérifié : ces 5 appels à chunks_exact_mut /
+# zip sont les SEULS de slh-dsa (grep sur src/, hors tests) ; aucune instruction de division dans le
+# reste du code. Seulement à -Oz, plus 6 cas à O3 sur ARM (Zip::new).
+
+[[public]]
+source = "core/src/"
+fonction = "write_to"
+raison = """Fonctions de core (ChunksExactMut::new, fold, size_hint) inlinées dans les write_to de slh-dsa :
+longueur du tampon de sortie ÷ taille d'un bloc de la signature"""
+
+[[public]]
+source = "core/src/"
+fonction = "ChunksExactMut<u8>"
+raison = """Zip<ChunksExactMut<u8>, Iter<…>>::new et apparentés, gardés à part par le compilateur (pas inlinés
+dans write_to, d'où une pile d'inlining sans slh-dsa). slh-dsa n'utilise ChunksExactMut que dans les
+write_to (fors.rs:30, 113 ; hypertree.rs:32 ; wots.rs:30 ; xmss.rs:28) : longueur ÷ taille de bloc"""
+
+[[public]]
+source = "core/src/ptr/const_ptr.rs"
+fonction = "TrustedRandomAccessNoCoerce"
+raison = """Iter<XmssSig / Array>::size, appelé par Zip (donc seulement depuis les write_to) : (fin − début) ÷
+taille d'un élément. Différence de deux POINTEURS, pas une donnée ; division réelle parce que la
+taille d'un XmssSig n'est pas une puissance de 2"""
+
+# aarch64 -Oz : le compilateur sort ces mêmes divisions dans des fonctions partagées sans nom.
+# Vérifié avec llvm-objdump (appelants cherchés DANS LE MÊME OBJET .o, la numérotation recommençant
+# dans chacun). Les numéros peuvent changer avec une autre version de rustc : si une de ces
+# exceptions ne s'applique plus, refaire la vérification.
+
+[[public]]
+source = "slh-dsa-0.2.0-rc.5/src/fors.rs"
+fonction = "OUTLINED_FUNCTION_4"
+raison = "Corps : `mov w8, #24 ; udiv x24, x2, x8` (longueur ÷ N = 24). Seuls appelants : ForsMTSig::write_to (Shake 192s / 192f)"
+
+[[public]]
+source = "slh-dsa-0.2.0-rc.5/src/hypertree.rs"
+fonction = "OUTLINED_FUNCTION_0"
+raison = "Corps : `udiv x8, x2, x20 ; mul x8, x8, x20 ; sub …` = calcul de chunks_exact_mut. Seuls appelants : HypertreeSig::write_to"
+
+[[public]]
+source = "slh-dsa-0.2.0-rc.5/src/xmss.rs"
+fonction = "OUTLINED_FUNCTION_14"
+raison = "Corps : `mov w8, #24 ; udiv x9, x21, x8` (longueur ÷ N = 24). Seuls appelants : XmssSig::write_to (jeux 192)"

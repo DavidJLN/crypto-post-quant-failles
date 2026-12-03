@@ -54,15 +54,18 @@ bash scan-matrice.sh ../etape4-fips204/actuel exemples/fips204.toml
 # fips205 (périmètre fips205, aucune exception)
 bash scan-matrice.sh ../etape4-fips205/actuel exemples/fips205.toml
 
+# slh-dsa (RustCrypto ; exceptions : écriture de la signature)
+bash scan-matrice.sh ../etape4-slhdsa/actuel exemples/slh-dsa.toml
+
 # libcrux (périmètre libcrux-ml-kem, libcrux-ml-dsa, libcrux-intrinsics, libcrux-secrets ;
 # le harness compile aussi les chemins AVX2 / NEON)
 bash scan-matrice.sh ../etape4-libcrux/actuel exemples/libcrux.toml
 
-# Tests de non-régression (13 harness) :
+# Tests de non-régression (14 harness) :
 #   à trouver : ml-dsa rc.2 (algebra.rs:67), ml-kem 0.1.0 (compress.rs:34), fips203 0.1.1 (helpers.rs),
 #               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées)
 #   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, fips203 0.5.0, fips204 0.5.0, fips205 0.5.0,
-#               libcrux 0.0.12
+#               slh-dsa 0.2.0-rc.5, libcrux 0.0.12
 #   corrigées : fips203 0.1.2 (plus rien dans helpers.rs), fips204 0.1.1 (plus rien dans
 #               high_low.rs / helpers.rs) ; d'autres suspects connus restent
 bash non-regression.sh
@@ -99,7 +102,10 @@ cargo test
 - Pour vérifier à la main sur x86, utiliser `llvm-objdump --x86-asm-syntax=intel` : en syntaxe AT&T
   (par défaut), les divisions s'écrivent `divq` / `idivl` et une recherche de `div` les manque.
 - Une fonction générique sur un type du harness (ex. `sign_finish<…, Rejoueur>`) est compilée dans
-  la `.rlib` du **harness**, pas dans celle de la bibliothèque.
+  la `.rlib` du **harness**, pas dans celle de la bibliothèque. C'est aussi le cas quand le harness
+  choisit le paramètre générique (slh-dsa : `SigningKey<Sha2_128s>`) : presque tout le code de
+  slh-dsa est dans `libharness_slhdsa-*.rlib`. ct-scan lit toutes les `.rlib`, mais pour vérifier à
+  la main avec `llvm-objdump`, il faut regarder celle du harness.
 - Le compilateur peut **ajouter** des divisions absentes du code source. Exemple : `ek.len() / 384`
   pour vérifier d'un coup les bornes de `ek[384*i..384*(i+1)]` (fips203 0.1.2, `opt-level=z`). ct-scan
   les signale, mais ne peut pas savoir que le dividende est une longueur : il faut le vérifier dans le

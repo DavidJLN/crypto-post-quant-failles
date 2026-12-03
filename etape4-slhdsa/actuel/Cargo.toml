@@ -1,0 +1,23 @@
+# Harness pour analyser slh-dsa (RustCrypto, SLH-DSA / FIPS 205) avec ct-scan.
+# Même rôle et mêmes entrées que ../../etape4-fips205/actuel : deux équipes, un standard.
+
+[package]
+name = "harness-slhdsa"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Sans « alloc » (ni pkcs8) : on ne veut analyser que la signature elle-même. Les 12 jeux de
+# paramètres sont toujours disponibles (ce sont des types, pas des features).
+slh-dsa = { version = "=0.2.0-rc.5", default-features = false }
+
+[dev-dependencies]
+# Référence INDÉPENDANTE (IntegrityChain), déjà recoupée avec slh-dsa à l'étape fips205, cette
+# fois dans l'autre sens. Features par défaut : les 12 jeux + `try_sign` (avec hedged = false,
+# l'aléa n'est pas utilisé : prouvé à l'étape fips205 avec « AleaInterdit »).
+# Compilée seulement pour `cargo test` : le scan (`cargo build --lib`) ne la voit pas.
+fips205 = "=0.5.0"
