@@ -437,6 +437,47 @@ configuration. Elles sont **toutes sans danger** (compteurs de boucle, longueurs
 matrice publique), mais il a fallu le vérifier une par une dans le code machine. Voir
 [`etape4-libcrux/RESULTATS.md`](etape4-libcrux/RESULTATS.md).
 
+### Étape 5 : durcir l'outil
+
+**Premier chantier : les exceptions par numéro de ligne.** Jusqu'ici, une exception visait un
+fichier entier, ou une fonction. Pour une division sans danger au milieu d'une grosse fonction qui
+manipule des secrets (`sign_finish` de fips204 0.1.1, `k_pke_decrypt` de fips203 0.1.2), c'était
+trop large : on aurait caché tout le reste de la fonction. On peut maintenant viser une ligne :
+
+```toml
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+lignes = [134, 262]
+raison = "for i in 0..K : longueur de la tranche ÷ 384 (dk est secret, sa longueur non)"
+```
+
+Les 16 tests unitaires ont été écrits **avant** le code (le premier `cargo test` a échoué avec 21
+erreurs de compilation). ct-scan affiche aussi, pour chaque étage de la pile d'inlining, le fichier et
+la ligne de l'appel : c'est la ligne à mettre dans l'exception. La syntaxe est décrite dans
+[`ct-scan/README.md`](ct-scan/README.md#écrire-une-exception).
+
+Résultat : **fips203 0.1.2 passe de 11 à 0 suspect**. fips204 0.1.1 passe de 22 à 11 suspects au total sur
+les 6 configurations (détail dans la section 6). Le reste est une vraie faute de cette version
+(`b % 5`), et un cas où le DWARF donne la mauvaise ligne : le compilateur a sorti la division de la
+boucle de signature, et l'attribue à une ligne d'avant la boucle. Ces suspects sont gardés exprès.
+
+**Deuxième chantier : le rapport SARIF.** SARIF est le format JSON standard des outils d'analyse de
+code. GitHub l'affiche comme des alertes de sécurité, et VS Code avec l'extension *SARIF Viewer*.
+
+```bash
+cd ct-scan
+SARIF=~/rapports-sarif bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml   # 6 fichiers .sarif
+```
+
+Dans le rapport :
+- un suspect devient une alerte (`error`) ;
+- une division publique est écrite comme alerte **supprimée**, avec la raison de l'exception ;
+- ce qui est hors périmètre n'est pas écrit.
+
+Encore une fois, les 11 tests ont été écrits avant le code. L'un d'eux a même trouvé un oubli : le
+message ne donnait pas la ligne source. Les rapports du témoin ml-dsa ont été validés contre le
+schéma officiel d'OASIS. Détails dans [`ct-scan/README.md`](ct-scan/README.md#rapport-sarif).
+
 ---
 
 ## 6. Résultats obtenus
@@ -478,7 +519,7 @@ Analyse de `fips203` :
 | | O3 | Os | Oz |
 |---|:-:|:-:|:-:|
 | **0.1.1** (API `_vt` : « temps variable » annoncé) | 0 suspect | **`helpers.rs:158`** | **`helpers.rs:158`** |
-| **0.1.2** | 0 suspect | 0 suspect | faux positifs ajoutés par le compilateur (`longueur ÷ 384`) |
+| **0.1.2** | 0 suspect | 0 suspect | 0 suspect (les `longueur ÷ 384` ajoutées par le compilateur sont exceptées par ligne, étape 5) |
 | **0.5.0** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
 
 **Bilan des deux implémentations actuelles de ML-KEM** (ml-kem 0.3.4 et fips203 0.5.0) : aucune
@@ -490,11 +531,13 @@ Analyse de `fips204` (nombre de suspects, x86 / ARM) :
 | | O3 | Os | Oz |
 |---|:-:|:-:|:-:|
 | **0.1.0** (décembre 2023) | **1 / 1 : `mod_pm`** | **1 / 1** | **12 / 11 : `decompose`, `mod_pm`, `infinity_norm`, `b % 5`** |
-| **0.1.1** | 3 / 3 faux positifs (*) | 3 / 3 (*) | **`b % 5`** (`_vt`) + faux positifs (*) |
+| **0.1.1** | 0 / 3 (*) | 0 / 3 (*) | **`b % 5`** (`_vt`) / **`b % 5`** + 3 (*) |
 | **0.5.0** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
 
-(*) `(Q−1)/(2γ2)` dans `sign_finish`, vérifié dans le code machine. Une exception par ligne serait
-nécessaire, et ct-scan ne sait pas encore le faire (étape 5).
+(*) `(Q−1)/(2γ2)` dans `sign_finish`, vérifiée dans le code machine. Sur x86, une exception
+sur la ligne 175 l'écarte (étape 5). Sur ARM, le compilateur la sort de la boucle et le DWARF
+l'attribue à une autre ligne. Exempter cette ligne-là cacherait du code qui manipule un secret, donc
+on ne l'exempte pas.
 
 **Bilan des deux implémentations actuelles de ML-DSA** (ml-dsa rc.3 et fips204 0.5.0) : aucune
 division matérielle sur un secret.
@@ -532,7 +575,7 @@ IntegrityChain, Cryspen) : aucune division matérielle sur un secret, et les mê
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅ (+ 3 témoins historiques en non-régression) | ✅ |
-| 5 | Durcir l'outil : sortie SARIF (GitHub), plusieurs versions de rustc, exceptions par numéro de ligne | ⏳ |
+| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅ ; reste plusieurs versions de rustc | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 

@@ -28,6 +28,37 @@ Chaque résultat est classé ainsi :
 
 Code de sortie : `0` = aucun suspect, `1` = au moins un suspect, `2` = erreur.
 
+## Écrire une exception
+
+```toml
+[[public]]
+source = "fips204-0.1.1/src/ml_dsa.rs"   # sous-chaîne du chemin du fichier source
+fonction = "sign_finish"                  # facultatif : sous-chaîne du nom d'une fonction concernée
+lignes = [175]                            # facultatif : seulement ces lignes (exige `source`)
+raison = "(Q-1)/(2·γ2) : constante du standard et paramètre public"
+```
+
+Tous les critères donnés doivent correspondre. Le plus précis est le meilleur : une exception trop
+large peut cacher une vraie faille.
+
+`source` et `lignes` sont comparés à **chaque étage** de la pile d'inlining, et le fichier et la
+ligne doivent venir du **même** étage. Pour un étage extérieur, la ligne est celle de l'**appel**.
+ct-scan affiche ces lignes :
+
+```
+[SUSPECT] division entière (x86_64) — core/src/iter/range.rs:1100
+    inlining    : spec_next<usize>  @ core/src/iter/range.rs:1100
+                  ← next<usize>  @ core/src/iter/range.rs:1185
+                  ← ml_kem_encaps<2, 192, 128, Rejoueur>  @ fips203-0.1.2/src/ml_kem.rs:62
+```
+
+Ici, la division est dans `core`, mais c'est la boucle de la ligne 62 de `ml_kem.rs` qui l'a créée.
+Une exception `source = "fips203-0.1.2/src/ml_kem.rs"`, `lignes = [62]` vise exactement cette boucle.
+
+Si le DWARF ne donne **pas** de numéro de ligne (par exemple pour une `OUTLINED_FUNCTION_n` sur ARM),
+une exception avec `lignes` ne s'applique pas : dans le doute, ct-scan garde le suspect. ct-scan
+refuse aussi `lignes` sans `source`, et une liste `lignes = []` vide.
+
 ## Commandes (depuis WSL)
 
 ```bash
@@ -61,18 +92,54 @@ bash scan-matrice.sh ../etape4-slhdsa/actuel exemples/slh-dsa.toml
 # le harness compile aussi les chemins AVX2 / NEON)
 bash scan-matrice.sh ../etape4-libcrux/actuel exemples/libcrux.toml
 
+# Écrire aussi un rapport SARIF par configuration (6 fichiers .sarif dans ~/rapports-sarif)
+SARIF=~/rapports-sarif bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
+
 # Tests de non-régression (14 harness) :
 #   à trouver : ml-dsa rc.2 (algebra.rs:67), ml-kem 0.1.0 (compress.rs:34), fips203 0.1.1 (helpers.rs),
 #               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées)
-#   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, fips203 0.5.0, fips204 0.5.0, fips205 0.5.0,
-#               slh-dsa 0.2.0-rc.5, libcrux 0.0.12
-#   corrigées : fips203 0.1.2 (plus rien dans helpers.rs), fips204 0.1.1 (plus rien dans
-#               high_low.rs / helpers.rs) ; d'autres suspects connus restent
+#   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, fips203 0.1.2, fips203 0.5.0, fips204 0.5.0,
+#               fips205 0.5.0, slh-dsa 0.2.0-rc.5, libcrux 0.0.12
+#   corrigée  : fips204 0.1.1 (plus rien dans high_low.rs / helpers.rs) ; d'autres suspects connus
+#               restent (`b % 5`, et sur ARM une division publique attribuée à une mauvaise ligne)
 bash non-regression.sh
 
 # Tests unitaires
 cargo test
 ```
+
+## Rapport SARIF
+
+**SARIF** (*Static Analysis Results Interchange Format*, version 2.1.0, norme OASIS) est le format
+JSON standard des outils d'analyse de code. GitHub l'affiche dans l'onglet *Security → Code
+scanning*, et VS Code avec l'extension *SARIF Viewer*.
+
+```bash
+ct-scan --config exemples/ml-dsa.toml --sarif rapport.sarif --sarif-categorie "ml-dsa/x86_64/Oz" <dossier>
+```
+
+| Statut ct-scan | Dans le rapport SARIF |
+|---|---|
+| `SUSPECT` | résultat de niveau `error` |
+| `public` | résultat de niveau `note`, **supprimé** (`suppressions`), avec la raison de l'exception : GitHub le cache, mais la décision reste écrite |
+| `hors périmètre` | absent |
+
+Chaque résultat contient le fichier et la ligne (si le DWARF les donne), le nom de la fonction, et un
+message qui reprend tout le rapport texte (instruction, pile d'inlining). Il contient aussi une
+**empreinte** stable (`partialFingerprints`), qui permet à GitHub de reconnaître le même résultat d'une
+analyse à l'autre.
+
+La **catégorie** (`--sarif-categorie`) distingue les rapports d'un même dépôt. Quand on envoie
+plusieurs rapports du même outil, GitHub demande une catégorie différente pour chacun, sinon un rapport
+remplace l'autre. `scan-matrice.sh` en donne donc une par configuration
+(`<package>/<cible>/O<niveau>`).
+
+Les rapports produits ont été validés contre le schéma officiel d'OASIS
+(`sarif-schema-2.1.0.json`, avec le module Python `jsonschema`).
+
+**Limite pour GitHub** : les fichiers signalés sont presque toujours dans le cache de Cargo
+(`ml-dsa-0.1.0-rc.2/src/algebra.rs`), pas dans le dépôt. GitHub affiche l'alerte, le chemin et la
+ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.cargo/registry/src/`.
 
 ## Organisation du code
 
@@ -83,6 +150,7 @@ cargo test
 | `src/regles.rs` | instructions considérées comme dangereuses, par architecture |
 | `src/noms.rs` | démanglage, décodage des constantes typenum, origine des fichiers source |
 | `src/config.rs` | lecture du fichier TOML (périmètre, exceptions) |
+| `src/sarif.rs` | rapport au format SARIF 2.1.0 (construction du JSON, sans lecture ni écriture de fichier) |
 
 ## Limites connues (phase 1)
 
@@ -97,8 +165,12 @@ cargo test
 - Sur ARM en `opt-level=z`, le compilateur regroupe du code identique dans des `OUTLINED_FUNCTION_n` :
   le DWARF n'y donne que le fichier source, sans numéro de ligne. **Chaque `.o` numérote les siennes
   à partir de 0** : pour retrouver les appelants, il faut chercher dans le même objet.
-- À haut niveau d'optimisation, le numéro de ligne du DWARF peut être faux (fips204 0.1.1 :
-  `(Q−1)/(2γ2)` attribuée à `core/src/result.rs:2176`). En cas de doute, lire le code machine.
+- Le numéro de ligne du DWARF peut être faux quand le compilateur **déplace** le calcul. Exemple
+  (fips204 0.1.1, ARM) : `(Q−1)/(2γ2)` (ligne 175, dans la boucle de signature) ne dépend pas de la
+  boucle, donc le compilateur la calcule une seule fois avant la boucle. Le DWARF l'attribue alors à la
+  ligne 153, à la ligne 159, ou à aucune ligne, selon le niveau. Une exception sur ces lignes-là
+  couvrirait d'autres calculs (la ligne 159 manipule un secret) : on garde ces suspects, vérifiés à la
+  main. En cas de doute, lire le code machine.
 - Pour vérifier à la main sur x86, utiliser `llvm-objdump --x86-asm-syntax=intel` : en syntaxe AT&T
   (par défaut), les divisions s'écrivent `divq` / `idivl` et une recherche de `div` les manque.
 - Une fonction générique sur un type du harness (ex. `sign_finish<…, Rejoueur>`) est compilée dans
@@ -109,8 +181,11 @@ cargo test
 - Le compilateur peut **ajouter** des divisions absentes du code source. Exemple : `ek.len() / 384`
   pour vérifier d'un coup les bornes de `ek[384*i..384*(i+1)]` (fips203 0.1.2, `opt-level=z`). ct-scan
   les signale, mais ne peut pas savoir que le dividende est une longueur : il faut le vérifier dans le
-  code machine (`llvm-objdump`, voir `../etape4-fips203/RESULTATS.md`). La phase 2 pourra le faire.
-- Les exceptions visent un fichier entier, sans numéro de ligne.
+  code machine (`llvm-objdump`, voir `../etape4-fips203/RESULTATS.md`), puis l'excepter **par ligne**.
+  La phase 2 pourra le faire automatiquement.
+- Une exception par ligne dépend de la version : si le code source change, les numéros de ligne
+  changent. C'est pour ça que le `source` des exceptions par ligne contient le numéro de version
+  (`fips203-0.1.2/…`) : sur une autre version, elles ne s'appliquent plus et le suspect réapparaît.
 - Quand une fonction manipule un secret mais que sa division porte sur une longueur (libcrux
   `gamma1_deserialize`), donner **à la fois** `fonction` et un `source` étroit (le fichier exact de
   la boucle). Une exception sur le seul nom de fonction masquerait une vraie faille inlinée dedans.

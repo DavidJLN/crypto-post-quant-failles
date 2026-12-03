@@ -108,6 +108,17 @@ pub fn normaliser_crate(nom: &str) -> String {
     nom.replace('-', "_")
 }
 
+/// Un étage de la pile d'inlining, pour l'affichage : « nom  @ crate-version/fichier:ligne ».
+/// Pour un étage extérieur, la ligne est celle de l'APPEL vers l'étage du dessous : c'est elle
+/// qu'il faut mettre dans une exception par numéro de ligne (`lignes = [...]`).
+pub fn etage(nom: &str, fichier: Option<&str>, ligne: Option<u32>) -> String {
+    match (fichier, ligne) {
+        (Some(f), Some(l)) => format!("{nom}  @ {}:{l}", origine(f).court),
+        (Some(f), None) => format!("{nom}  @ {}", origine(f).court),
+        (None, _) => nom.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +141,19 @@ mod tests {
         let o = origine("/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ml-dsa-0.1.0-rc.2/src/algebra.rs");
         assert_eq!(o.krate, "ml-dsa");
         assert_eq!(o.court, "ml-dsa-0.1.0-rc.2/src/algebra.rs");
+    }
+
+    /// Un étage de la pile, pour l'affichage : « nom  @ crate-version/fichier:ligne ».
+    #[test]
+    fn etage_avec_fichier_et_ligne() {
+        let f = "/home/u/.cargo/registry/src/index.crates.io-x/fips204-0.1.1/src/ml_dsa.rs";
+        assert_eq!(etage("sign_finish::<4, 4>", Some(f), Some(175)), "sign_finish::<4, 4>  @ fips204-0.1.1/src/ml_dsa.rs:175");
+        assert_eq!(etage("sign_finish::<4, 4>", Some(f), None), "sign_finish::<4, 4>  @ fips204-0.1.1/src/ml_dsa.rs");
+    }
+
+    #[test]
+    fn etage_sans_fichier() {
+        assert_eq!(etage("decompose", None, Some(3)), "decompose");
     }
 
     #[test]

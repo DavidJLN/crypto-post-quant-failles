@@ -10,8 +10,9 @@ mod config;
 mod noms;
 mod objet;
 mod regles;
+mod sarif;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use capstone::prelude::*;
 use clap::Parser;
 use object::Architecture;
@@ -34,6 +35,15 @@ struct Arguments {
     /// Affiche aussi le détail des résultats classés "publics" ou "hors périmètre".
     #[arg(short, long)]
     verbeux: bool,
+
+    /// Écrit aussi un rapport SARIF 2.1.0 dans ce fichier (pour GitHub ou VS Code).
+    #[arg(long)]
+    sarif: Option<PathBuf>,
+
+    /// Catégorie du rapport SARIF (ex. "harness-mlkem/x86_64/O3") : GitHub l'exige pour
+    /// distinguer plusieurs rapports envoyés pour le même dépôt.
+    #[arg(long, requires = "sarif")]
+    sarif_categorie: Option<String>,
 }
 
 /// Le verdict pour une instruction trouvée.
@@ -51,14 +61,19 @@ enum Statut {
 /// La même ligne peut produire plusieurs instructions (une par jeu de paramètres, par exemple).
 struct Constat {
     statut: Statut,
+    regle_id: &'static str,
     categorie: &'static str,
+    /// Fichier source (forme courte) et ligne, séparés : le rapport SARIF en a besoin.
+    fichier: Option<String>,
+    ligne: Option<u32>,
     explication: &'static str,
     /// Exemples d'instructions : "div ecx".
     instructions: BTreeSet<String>,
     /// Fonctions (symboles) qui contiennent l'instruction.
     fonctions: BTreeSet<String>,
-    /// Chaîne d'inlining (noms courts), du plus profond au plus externe.
-    pile: Vec<String>,
+    /// Chaîne d'inlining, du plus profond au plus externe, avec fichier:ligne de chaque étage
+    /// (premier exemplaire trouvé ; les noms seuls font partie de la clé de regroupement).
+    pile_lieux: Vec<String>,
     /// Fichiers objets concernés.
     objets: BTreeSet<String>,
     occurrences: usize,
@@ -124,11 +139,14 @@ fn executer() -> Result<usize> {
                     );
                     let entree = constats.entry(cle).or_insert_with(|| Constat {
                         statut: constat.statut.clone(),
+                        regle_id: regle.id,
                         categorie: regle.categorie,
+                        fichier: constat.fichier.clone(),
+                        ligne: constat.ligne,
                         explication: regle.explication,
                         instructions: BTreeSet::new(),
                         fonctions: BTreeSet::new(),
-                        pile: constat.pile.clone(),
+                        pile_lieux: constat.pile_lieux.clone(),
                         objets: BTreeSet::new(),
                         occurrences: 0,
                     });
@@ -172,6 +190,10 @@ fn executer() -> Result<usize> {
         afficher(arch, lieu, c, etiquette);
     }
 
+    if let Some(chemin) = &args.sarif {
+        ecrire_sarif(chemin, args.sarif_categorie.as_deref(), &constats)?;
+    }
+
     let suspects = compte.get("SUSPECT").copied().unwrap_or(0);
     println!(
         "résumé : {} suspect(s), {} public(s), {} hors périmètre{}",
@@ -183,13 +205,54 @@ fn executer() -> Result<usize> {
     Ok(suspects)
 }
 
+/// Écrit le rapport SARIF : les suspects et les publics, pas ce qui est hors périmètre.
+fn ecrire_sarif(
+    chemin: &Path,
+    categorie: Option<&str>,
+    constats: &BTreeMap<(String, String, &'static str, Vec<String>), Constat>,
+) -> Result<()> {
+    let resultats: Vec<sarif::Resultat> = constats
+        .iter()
+        .filter_map(|((arch, lieu, categorie, pile), c)| {
+            let raison_publique = match &c.statut {
+                Statut::Suspect => None,
+                Statut::Public(raison) => Some(raison.clone()),
+                Statut::HorsPerimetre => return None,
+            };
+            Some(sarif::Resultat {
+                regle_id: c.regle_id.to_string(),
+                regle_nom: c.categorie.to_string(),
+                regle_aide: c.explication.to_string(),
+                raison_publique,
+                arch: arch.clone(),
+                fichier: c.fichier.clone(),
+                ligne: c.ligne,
+                fonctions: c.fonctions.iter().cloned().collect(),
+                instructions: c.instructions.iter().cloned().collect(),
+                pile: c.pile_lieux.clone(),
+                // La clé de regroupement : stable d'une analyse à l'autre (pas d'adresse, pas de hash).
+                empreinte: format!("{arch}|{lieu}|{categorie}|{}", pile.join(" ← ")),
+            })
+        })
+        .collect();
+    let rapport = sarif::rapport(&resultats, env!("CARGO_PKG_VERSION"), categorie);
+    let texte = serde_json::to_string_pretty(&rapport)?;
+    std::fs::write(chemin, texte).with_context(|| format!("écriture de {}", chemin.display()))?;
+    println!("rapport SARIF : {} ({} résultat(s))", chemin.display(), resultats.len());
+    Ok(())
+}
+
 /// Résultat de l'analyse d'UNE instruction.
 struct Analyse {
     statut: Statut,
     /// "ml-dsa-0.1.0-rc.2/src/algebra.rs:67", ou le nom de la fonction si pas de DWARF.
     lieu: String,
+    /// Les deux morceaux de `lieu`, séparés.
+    fichier: Option<String>,
+    ligne: Option<u32>,
     fonction: String,
     pile: Vec<String>,
+    pile_lieux: Vec<String>,
 }
 
 fn analyser(
@@ -207,11 +270,13 @@ fn analyser(
     let profond = cadres.first();
     let source = profond.and_then(|c| c.fichier.clone());
     let origine = source.as_deref().map(noms::origine);
-    let lieu = match (&origine, profond.and_then(|c| c.ligne)) {
+    let ligne = profond.and_then(|c| c.ligne);
+    let lieu = match (&origine, ligne) {
         (Some(o), Some(ligne)) => format!("{}:{}", o.court, ligne),
         (Some(o), None) => o.court.clone(),
         _ => format!("(pas de DWARF) {fonction}"),
     };
+    let fichier = origine.as_ref().map(|o| o.court.clone());
 
     // Noms complets de toutes les fonctions concernées (pour les exceptions et le périmètre).
     let mut noms_complets = vec![fonction_complete.clone()];
@@ -220,6 +285,13 @@ fn analyser(
         .iter()
         .filter_map(|c| c.fonction.as_deref())
         .map(|n| noms::nom_court(&noms::nom_complet(n)))
+        .collect();
+    let pile_lieux: Vec<String> = cadres
+        .iter()
+        .filter_map(|c| {
+            let nom = noms::nom_court(&noms::nom_complet(c.fonction.as_deref()?));
+            Some(noms::etage(&tronquer(&nom, 70), c.fichier.as_deref(), c.ligne))
+        })
         .collect();
 
     // Périmètre : l'instruction est concernée si elle vient d'une crate du périmètre,
@@ -234,27 +306,28 @@ fn analyser(
                 || noms_complets.iter().any(|n| n.contains(&format!("{p}::")))
         });
 
+    // (fichier, ligne) de chaque étage de la pile : c'est ce que regardent les exceptions.
+    let lieux: Vec<(Option<&str>, Option<u32>)> =
+        cadres.iter().map(|c| (c.fichier.as_deref(), c.ligne)).collect();
+
     let statut = if !dans_perimetre {
         Statut::HorsPerimetre
-    } else if let Some(e) = config.public.iter().find(|e| {
-        e.correspond(&noms_complets, source.as_deref())
-            || cadres.iter().any(|c| e.correspond(&noms_complets, c.fichier.as_deref()))
-    }) {
+    } else if let Some(e) = config.public.iter().find(|e| e.correspond_pile(&noms_complets, &lieux)) {
         Statut::Public(e.raison.clone())
     } else {
         Statut::Suspect
     };
 
-    Analyse { statut, lieu, fonction, pile }
+    Analyse { statut, lieu, fichier, ligne, fonction, pile, pile_lieux }
 }
 
 fn afficher(arch: &str, lieu: &str, c: &Constat, etiquette: &str) {
     println!("[{etiquette}] {} ({arch}) — {lieu}", c.categorie);
     println!("    instruction : {}", c.instructions.iter().cloned().collect::<Vec<_>>().join(" | "));
-    if c.pile.len() > 1 {
-        // Pile d'inlining, du plus profond au plus externe.
-        let pile: Vec<String> = c.pile.iter().map(|p| tronquer(p, 70)).collect();
-        println!("    inlining    : {}", pile.join("\n                  ← "));
+    if c.pile_lieux.len() > 1 {
+        // Pile d'inlining, du plus profond au plus externe. Pour chaque étage extérieur,
+        // fichier:ligne est l'endroit de l'APPEL (utile pour une exception `lignes = [...]`).
+        println!("    inlining    : {}", c.pile_lieux.join("\n                  ← "));
     }
     let n = c.fonctions.len();
     for (i, f) in c.fonctions.iter().enumerate().take(3) {

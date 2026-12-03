@@ -22,3 +22,40 @@ jamais son contenu. Appelants : h(ek), shake256_wiped (PRF s‖b, J z‖c), sha3
 source = "block-buffer-"
 fonction = "to_blocks_mut"
 raison = "Lecture SHAKE128 dans sample_ntt : longueur du tampon de sortie (3 octets) ÷ 168. Longueur constante ; en plus, la matrice A dérive de rho qui est public"
+
+# --- Témoin historique 0.1.2 : divisions ajoutées par le compilateur à -Oz -----------------------
+# Les boucles `for i in 0..K { … &ek[384 * i..384 * (i + 1)] … }` : le compilateur calcule
+# « longueur de la tranche ÷ 384 » (vérifié avec llvm-objdump : `mov #384 ; udiv`). Seule la
+# LONGUEUR est divisée, et elle est fixée par le jeu de paramètres.
+
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+lignes = [134, 262]
+raison = """0.1.2, -Oz : `for i in 0..K` (134 : décodage de ek dans k_pke_encrypt ; 262 : décodage de dk dans
+k_pke_decrypt). dk est SECRET, mais seule sa longueur est divisée (÷ 384). Exception limitée à ces deux lignes
+plutôt qu'à la fonction k_pke_decrypt, qui manipule la clé secrète"""
+
+[[public]]
+source = "fips203-0.1.2/src/ml_kem.rs"
+lignes = [62]
+raison = """0.1.2, -Oz : `for i in 0..K` du contrôle de module de ek (ml_kem_encaps). Le DWARF attribue la division
+à core/src/iter/range.rs (Range::next, inlinée) ; l'exception s'applique grâce à l'étage de ml_kem_encaps,
+dont la ligne est 62. ek est la clé publique"""
+
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+fonction = "OUTLINED_FUNCTION_14"
+raison = """aarch64 -Oz, 0.1.2 : corps = `mov w9, #384 ; udiv x10, x28, x9 ; madd` (longueur ÷ 384). Seuls appelants
+(même objet .o, relocations) : k_pke_encrypt::<2>, <3>, <4> (ligne 134). Le numéro peut changer avec rustc"""
+
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+fonction = "OUTLINED_FUNCTION_24"
+raison = """aarch64 -Oz, 0.1.2 : corps = `mov w8, #384 ; udiv x9, x23, x8` (longueur ÷ 384). Seuls appelants
+(même objet .o) : k_pke_decrypt::<2>, <3>, <4> (ligne 262)"""
+
+[[public]]
+source = "fips203-0.1.2/src/ml_kem.rs"
+fonction = "OUTLINED_FUNCTION_45"
+raison = """aarch64 -Oz, 0.1.2 : corps = `mov w8, #384 ; udiv x8, x20, x8` (longueur ÷ 384). Seuls appelants
+(même objet .o du harness, code générique) : ml_kem_encaps::<2>, <3>, <4> (ligne 62)"""

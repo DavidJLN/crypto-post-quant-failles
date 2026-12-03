@@ -21,8 +21,31 @@ fonction = "verify_finish"
 raison = """Vérification : n'utilise que la clé publique, la signature et le message. En 0.1.1 : `(Q - 1) / (2 * gamma2)`
 (ml_dsa.rs:400) ; vérifié avec llvm-objdump sur aarch64 O3/Os/Oz (mov #8380416 ; sdiv par 2·γ2).
 NB : pas d'exception équivalente pour sign_finish (même division ml_dsa.rs:175 en 0.1.1) : cette fonction contient toute
-la boucle de signature, une exception sur son nom masquerait une vraie faille inlinée dedans. Il faudra une exception
-par numéro de ligne (étape 5)"""
+la boucle de signature, une exception sur son nom masquerait une vraie faille inlinée dedans. D'où l'exception
+par numéro de ligne ci-dessous"""
+
+[[public]]
+source = "fips204-0.1.1/src/ml_dsa.rs"
+lignes = [175]
+raison = """sign_finish, 0.1.1 : `bit_length((Q - 1) / (2 * gamma2) - 1)`. Q = constante du standard, gamma2 = paramètre
+PUBLIC du jeu (argument, d'où une vraie idiv). Exception limitée à CETTE ligne : le reste de sign_finish reste analysé.
+Ne couvre que x86_64. Sur aarch64, le compilateur sort cette division de la boucle (calcul invariant) et le DWARF
+l'attribue à une AUTRE ligne (153 ou 159 selon le niveau, ou aucune à -Os). Vérifié avec llvm-objdump :
+`mov #8380416 ; lsl (gamma2 << 1) ; sdiv`, mais pas excepté : la ligne 159 (`expand_mask(…)?`) manipule le secret
+rho_prime, une exception sur elle masquerait une vraie faille"""
+
+[[public]]
+source = "fips204-0.1.1/src/ml_dsa.rs"
+fonction = "OUTLINED_FUNCTION_9"
+raison = """aarch64 -Oz, 0.1.1 : corps = `mov w9, #8380416 (Q-1) ; sdiv w8, w9, w8 ; sub w0, w8, #1 ; b bit_length`,
+c'est-à-dire (Q-1)/(2·γ2) - 1. Seuls appelants (même objet .o, relocations) : verify_finish::<4>, <6>, <8>.
+Le numéro peut changer avec une autre version de rustc : si cette exception ne s'applique plus, refaire la vérification"""
+
+[[public]]
+source = "fips204-0.1.1/src/encodings.rs"
+fonction = "OUTLINED_FUNCTION_15"
+raison = """aarch64 -Oz, 0.1.1 : corps = `mov w9, #8380416 (Q-1) ; sdiv w8, w9, w8`. Seuls appelants (même objet .o) :
+w1_encode::<4>, <6>, <8>, la même division que l'exception w1_encode ci-dessus"""
 
 [[public]]
 source = "fips204-"

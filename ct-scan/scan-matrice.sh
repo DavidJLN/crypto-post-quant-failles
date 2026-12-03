@@ -9,6 +9,8 @@
 # Variables d'environnement facultatives :
 #   CIBLES="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu"
 #   OPTS="3 s z"
+#   SARIF=dossier   écrit aussi un rapport SARIF par configuration dans ce dossier
+#                   (<package>-<cible>-O<niveau>.sarif), pour GitHub ou VS Code
 
 source ~/.cargo/env
 set -u
@@ -18,6 +20,11 @@ CONFIG="${2:-}"
 VERBEUX="${3:-}"
 CIBLES="${CIBLES:-x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu}"
 OPTS="${OPTS:-3 s z}"
+SARIF="${SARIF:-}"
+if [ -n "$SARIF" ]; then
+  mkdir -p "$SARIF" || exit 2
+  SARIF="$(cd "$SARIF" && pwd)"   # chemin absolu : on change de dossier plus bas
+fi
 
 # 1. Compiler ct-scan lui-même (pour la machine actuelle).
 (cd "$ICI" && cargo build --release -q) || exit 2
@@ -53,7 +60,11 @@ for cible in $CIBLES; do
     racine=$dossier/$cible/release
     [ -d "$racine/build" ] && racine=$racine/build || racine=$racine/deps
 
-    "$CT_SCAN" ${CONFIG:+--config "$CONFIG"} $VERBEUX "$racine"
+    options_sarif=()
+    if [ -n "$SARIF" ]; then
+      options_sarif=(--sarif "$SARIF/$nom-$cible-O$opt.sarif" --sarif-categorie "$nom/$cible/O$opt")
+    fi
+    "$CT_SCAN" ${CONFIG:+--config "$CONFIG"} $VERBEUX "${options_sarif[@]}" "$racine"
     code=$?
     [ $code -gt $code_global ] && code_global=$code
     echo

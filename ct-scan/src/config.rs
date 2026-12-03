@@ -12,7 +12,16 @@
 //! [[public]]
 //! source = "core/src/slice/iter.rs" # sous-chaîne du chemin du fichier source
 //! raison = "taille d'un tableau : publique"
+//!
+//! [[public]]
+//! source = "fips204-0.1.1/src/ml_dsa.rs"
+//! lignes = [175]                    # seulement ces lignes du fichier (exige `source`)
+//! raison = "(Q-1)/(2*gamma2) : constantes publiques"
 //! ```
+//!
+//! Le fichier et la ligne sont comparés à CHAQUE étage de la pile d'inlining. Pour un étage
+//! extérieur, la ligne est celle de l'APPEL : une division que le DWARF attribue à une fonction
+//! de `core` peut donc être exceptée par la ligne de l'appelant, dans le code de la crate.
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -38,6 +47,8 @@ pub struct Exception {
     pub fonction: Option<String>,
     /// Sous-chaîne recherchée dans le chemin du fichier source.
     pub source: Option<String>,
+    /// Numéros de ligne acceptés dans ce fichier. Absent = tout le fichier. Exige `source`.
+    pub lignes: Option<Vec<u32>>,
     /// Pourquoi c'est sans danger. Obligatoire : on doit pouvoir relire ce choix.
     pub raison: String,
 }
@@ -46,13 +57,33 @@ impl Config {
     pub fn charger(chemin: &Path) -> Result<Config> {
         let texte = std::fs::read_to_string(chemin)
             .with_context(|| format!("lecture de {}", chemin.display()))?;
-        toml::from_str(&texte).with_context(|| format!("format invalide dans {}", chemin.display()))
+        Config::depuis_texte(&texte).with_context(|| format!("format invalide dans {}", chemin.display()))
+    }
+
+    /// Lit une configuration depuis du texte TOML, puis vérifie sa cohérence.
+    pub fn depuis_texte(texte: &str) -> Result<Config> {
+        let config: Config = toml::from_str(texte)?;
+        for (i, e) in config.public.iter().enumerate() {
+            // Message d'erreur : on numérote les exceptions à partir de 1, comme on les lit.
+            let numero = i + 1;
+            if let Some(lignes) = &e.lignes {
+                if e.source.is_none() {
+                    anyhow::bail!("exception n°{numero} : `lignes` exige `source` (une ligne de quel fichier ?)");
+                }
+                if lignes.is_empty() {
+                    anyhow::bail!("exception n°{numero} : `lignes` est vide (retirer le champ pour viser tout le fichier)");
+                }
+            }
+        }
+        Ok(config)
     }
 }
 
 impl Exception {
+    /// L'exception s'applique-t-elle à UN lieu ?
     /// `fonctions` : la fonction qui contient l'instruction + celles inlinées dedans.
-    pub fn correspond(&self, fonctions: &[String], source: Option<&str>) -> bool {
+    /// `source`, `ligne` : fichier et ligne d'un étage de la pile d'inlining.
+    pub fn correspond(&self, fonctions: &[String], source: Option<&str>, ligne: Option<u32>) -> bool {
         let ok_fonction = match &self.fonction {
             Some(motif) => fonctions.iter().any(|f| f.contains(motif.as_str())),
             None => true,
@@ -61,8 +92,164 @@ impl Exception {
             Some(motif) => source.is_some_and(|s| s.contains(motif.as_str())),
             None => true,
         };
+        // Ligne inconnue (pas de DWARF de ligne, ex. OUTLINED_FUNCTION) : une exception qui
+        // exige des lignes ne s'applique pas. Dans le doute, on garde le suspect.
+        let ok_ligne = match &self.lignes {
+            Some(lignes) => ligne.is_some_and(|l| lignes.contains(&l)),
+            None => true,
+        };
         // Une exception sans aucun critère ne doit rien filtrer (sinon elle filtrerait TOUT).
         let a_un_critere = self.fonction.is_some() || self.source.is_some();
-        a_un_critere && ok_fonction && ok_source
+        a_un_critere && ok_fonction && ok_source && ok_ligne
+    }
+
+    /// L'exception s'applique-t-elle à une instruction dont voici la pile d'inlining ?
+    /// `pile` : (fichier, ligne) de chaque étage, du plus profond au plus externe.
+    /// Il suffit qu'UN étage corresponde ; le fichier et la ligne viennent du même étage.
+    pub fn correspond_pile(&self, fonctions: &[String], pile: &[(Option<&str>, Option<u32>)]) -> bool {
+        if pile.is_empty() {
+            // Pas de DWARF : seuls les critères sans fichier peuvent s'appliquer.
+            return self.correspond(fonctions, None, None);
+        }
+        pile.iter().any(|&(source, ligne)| self.correspond(fonctions, source, ligne))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lit une configuration écrite directement dans le test.
+    fn lire(texte: &str) -> Config {
+        Config::depuis_texte(texte).expect("configuration valide")
+    }
+
+    const FONCTIONS: &[&str] = &["fips204::ml_dsa::sign_finish::<4, 4>"];
+
+    fn fonctions() -> Vec<String> {
+        FONCTIONS.iter().map(|s| s.to_string()).collect()
+    }
+
+    const ML_DSA_RS: &str = "/home/u/.cargo/registry/src/index.crates.io-x/fips204-0.1.1/src/ml_dsa.rs";
+    const RESULT_RS: &str = "/rustc/abc/library/core/src/result.rs";
+
+    // --- Lecture du fichier TOML --------------------------------------------------------------
+
+    #[test]
+    fn lecture_des_lignes() {
+        let c = lire(
+            r#"
+            [[public]]
+            source = "fips204-0.1.1/src/ml_dsa.rs"
+            lignes = [175, 153]
+            raison = "test"
+            "#,
+        );
+        assert_eq!(c.public[0].lignes, Some(vec![175, 153]));
+    }
+
+    #[test]
+    fn lignes_facultatives() {
+        let c = lire("[[public]]\nsource = \"x.rs\"\nraison = \"test\"\n");
+        assert_eq!(c.public[0].lignes, None);
+    }
+
+    /// Une ligne sans fichier ne veut rien dire : la configuration est refusée.
+    #[test]
+    fn lignes_sans_source_refusees() {
+        let erreur = Config::depuis_texte("[[public]]\nfonction = \"f\"\nlignes = [3]\nraison = \"test\"\n");
+        assert!(erreur.is_err());
+    }
+
+    /// Une liste vide ne filtrerait rien : sans doute une erreur de frappe, on la refuse.
+    #[test]
+    fn liste_de_lignes_vide_refusee() {
+        let erreur = Config::depuis_texte("[[public]]\nsource = \"x.rs\"\nlignes = []\nraison = \"test\"\n");
+        assert!(erreur.is_err());
+    }
+
+    // --- Une exception face à UN lieu (fichier + ligne) ----------------------------------------
+
+    #[test]
+    fn sans_lignes_tout_le_fichier_correspond() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nraison = \"test\"\n");
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(175)));
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(999)));
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), None));
+    }
+
+    #[test]
+    fn ligne_exacte_correspond() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(175)));
+    }
+
+    #[test]
+    fn autre_ligne_ne_correspond_pas() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        assert!(!c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(176)));
+    }
+
+    /// Sans numéro de ligne (ex. OUTLINED_FUNCTION sur ARM), une exception par ligne ne s'applique pas.
+    #[test]
+    fn ligne_inconnue_ne_correspond_pas() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        assert!(!c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), None));
+    }
+
+    /// La bonne ligne, mais dans un AUTRE fichier : ne correspond pas.
+    #[test]
+    fn bonne_ligne_autre_fichier() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        assert!(!c.public[0].correspond(&fonctions(), Some(RESULT_RS), Some(175)));
+    }
+
+    #[test]
+    fn plusieurs_lignes() {
+        let c = lire("[[public]]\nsource = \"ml_dsa.rs\"\nlignes = [153, 175]\nraison = \"test\"\n");
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(153)));
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(175)));
+        assert!(!c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(160)));
+    }
+
+    /// `fonction` et `lignes` ensemble : les deux doivent correspondre.
+    #[test]
+    fn fonction_et_ligne() {
+        let c = lire(
+            "[[public]]\nsource = \"ml_dsa.rs\"\nfonction = \"sign_finish\"\nlignes = [175]\nraison = \"test\"\n",
+        );
+        assert!(c.public[0].correspond(&fonctions(), Some(ML_DSA_RS), Some(175)));
+        let autres = vec!["fips204::ml_dsa::verify_finish".to_string()];
+        assert!(!c.public[0].correspond(&autres, Some(ML_DSA_RS), Some(175)));
+    }
+
+    // --- Une exception face à TOUTE la pile d'inlining -----------------------------------------
+
+    /// Cas réel (fips204 0.1.1, ARM) : le DWARF attribue la division à core/src/result.rs:2176
+    /// (cadre le plus profond), mais le cadre de sign_finish garde la ligne de l'APPEL, ml_dsa.rs:175.
+    /// L'exception doit s'appliquer grâce à ce cadre-là.
+    #[test]
+    fn pile_un_cadre_exterieur_suffit() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        let pile = [(Some(RESULT_RS), Some(2176)), (Some(ML_DSA_RS), Some(175))];
+        assert!(c.public[0].correspond_pile(&fonctions(), &pile));
+    }
+
+    /// Le fichier ET la ligne doivent venir du MÊME cadre : ml_dsa.rs d'un côté et 175 de l'autre
+    /// ne suffisent pas.
+    #[test]
+    fn pile_fichier_et_ligne_du_meme_cadre() {
+        let c = lire("[[public]]\nsource = \"fips204-0.1.1/src/ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        let pile = [(Some(RESULT_RS), Some(175)), (Some(ML_DSA_RS), Some(400))];
+        assert!(!c.public[0].correspond_pile(&fonctions(), &pile));
+    }
+
+    /// Sans DWARF du tout (pile vide), seule une exception par nom de fonction peut s'appliquer.
+    #[test]
+    fn pile_vide() {
+        let par_nom = lire("[[public]]\nfonction = \"sign_finish\"\nraison = \"test\"\n");
+        assert!(par_nom.public[0].correspond_pile(&fonctions(), &[]));
+        let par_ligne = lire("[[public]]\nsource = \"ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
+        assert!(!par_ligne.public[0].correspond_pile(&fonctions(), &[]));
     }
 }

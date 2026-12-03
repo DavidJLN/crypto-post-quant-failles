@@ -104,12 +104,24 @@ LLVM calcule combien de tranches de 384 octets tiennent dans `ek`, soit `ek.len(
 division **inventée par le compilateur**, portant sur une **longueur publique**. En ARM, les
 `OUTLINED_FUNCTION_14/24/45` contiennent la même division par 384 (vérifié avec `llvm-objdump`).
 
-**Pourquoi ne pas les mettre en exception ?** L'exception ne peut viser que le fichier entier
-(`k_pke.rs`), puisque les `OUTLINED_FUNCTION` d'ARM n'ont pas de numéro de ligne. Elle masquerait
-alors aussi une vraie division sur un secret dans ce fichier. Pour distinguer automatiquement
-« longueur ÷ 384 » de « secret ÷ 384 », il faut savoir d'où vient le dividende : c'est le **suivi des
-données** de la phase 2. En attendant, le test de non-régression vérifie seulement que la division de
-`helpers.rs` a disparu.
+**Pourquoi ne pas les avoir mises en exception tout de suite ?** À l'étape 4, une exception ne pouvait
+viser que le fichier entier (`k_pke.rs`), et elle aurait aussi caché une vraie division sur un secret
+dans ce fichier.
+
+**Mise à jour (étape 5).** ct-scan accepte maintenant des exceptions **par numéro de ligne**
+(`lignes = [134, 262]` dans `k_pke.rs`, `lignes = [62]` dans `ml_kem.rs`). Pour ARM, chaque
+`OUTLINED_FUNCTION` a reçu sa propre exception (`fonction` + `source`), après avoir vérifié dans le
+code machine son corps (`mov #384 ; udiv`) et ses seuls appelants dans le même objet :
+
+| Fonction partagée | Appelants |
+|---|---|
+| `OUTLINED_FUNCTION_14` (k_pke.rs) | `k_pke_encrypt::<2>`, `<3>`, `<4>` |
+| `OUTLINED_FUNCTION_24` (k_pke.rs) | `k_pke_decrypt::<2>`, `<3>`, `<4>` |
+| `OUTLINED_FUNCTION_45` (ml_kem.rs) | `ml_kem_encaps::<2>`, `<3>`, `<4>` |
+
+Résultat : **0.1.2 = 0 suspect** dans les 6 configurations, et le test de non-régression exige
+maintenant qu'elle soit entièrement propre. Pour distinguer **automatiquement** « longueur ÷ 384 » de
+« secret ÷ 384 », il faudra toujours le suivi des données de la phase 2.
 
 ## Ce qu'il faut retenir
 

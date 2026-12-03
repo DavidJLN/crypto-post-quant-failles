@@ -100,18 +100,19 @@ doit_trouver     etape4-mlkem/historique/vuln  exemples/ml-kem.toml "ml-kem-0.1.
 doit_etre_propre etape4-mlkem/historique/fixed exemples/ml-kem.toml
 doit_etre_propre etape4-mlkem/actuel           exemples/ml-kem.toml
 
-# fips203 0.1.1 : nearest() divise par q / 2^d (helpers.rs:158-159). En 0.1.2 elle disparaît, mais
-# le compilateur ajoute ailleurs des divisions « longueur ÷ 384 » (contrôles de bornes, vérifiées
-# à la main dans le code machine) : on ne demande donc pas « zéro suspect » pour la 0.1.2.
+# fips203 0.1.1 : nearest() divise par q / 2^d (helpers.rs:158-159). En 0.1.2 elle disparaît ; le
+# compilateur ajoute ailleurs des divisions « longueur ÷ 384 », vérifiées à la main dans le code
+# machine et exceptées LIGNE PAR LIGNE (étape 5) : la 0.1.2 doit donc être entièrement propre.
 doit_trouver     etape4-fips203/historique/vuln  exemples/fips203.toml "fips203-0.1.1/src/helpers.rs"
-doit_disparaitre etape4-fips203/historique/fixed exemples/fips203.toml "fips203-0.1.2/src/helpers.rs"
+doit_etre_propre etape4-fips203/historique/fixed exemples/fips203.toml
 doit_etre_propre etape4-fips203/actuel           exemples/fips203.toml
 
 # fips204 0.1.0 : decompose() divise des coefficients secrets (high_low.rs:43), comme ml-dsa rc.2.
 # Autres vraies fautes de cette version, attendues : mod_pm (helpers.rs, rem_euclid = int_macros.rs),
 # infinity_norm (rem_euclid), coef_from_half_byte `b % 5` (conversion.rs:61).
 # En 0.1.1, decompose et mod_pm sont corrigés ; restent `b % 5` (`_vt`, corrigé en 0.2.0) et
-# `(Q-1)/(2γ2)` dans sign_finish (public, vérifié dans le code machine, pas encore exceptable par ligne).
+# `(Q-1)/(2γ2)` dans sign_finish : exceptée par ligne sur x86 (ml_dsa.rs:175) ; sur ARM le compilateur
+# la sort de la boucle et le DWARF donne une autre ligne, qu'on ne peut pas excepter sans risque.
 doit_trouver     etape4-fips204/historique/vuln  exemples/fips204.toml "fips204-0.1.0/src/high_low.rs:43" \
                  "fips204-0.1.0/src/\|core/src/num/int_macros.rs:3257"
 doit_disparaitre etape4-fips204/historique/fixed exemples/fips204.toml "fips204-0.1.1/src/high_low.rs\|fips204-0.1.1/src/helpers.rs"

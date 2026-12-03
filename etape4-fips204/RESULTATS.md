@@ -143,9 +143,32 @@ signaler aujourd'hui.
 
 **Pourquoi pas d'exception pour `sign_finish`** : cette fonction contient toute la boucle de
 signature. Une exception sur son nom masquerait aussi une vraie faille inlinée dedans, comme
-`decompose` en 0.1.0. Il faudrait une exception **par numéro de ligne**, ce que ct-scan ne sait pas
-encore faire (étape 5). L'exception `verify_finish`, elle, est sûre : la vérification ne manipule
-que des données publiques.
+`decompose` en 0.1.0. Il faudrait une exception **par numéro de ligne**. L'exception `verify_finish`,
+elle, est sûre : la vérification ne manipule que des données publiques.
+
+**Mise à jour (étape 5).** ct-scan sait maintenant faire des exceptions par ligne :
+- **x86** : `lignes = [175]` dans `fips204-0.1.1/src/ml_dsa.rs` écarte la division dans les 3
+  configurations ;
+- **ARM, `-Oz`** : `OUTLINED_FUNCTION_9` (appelée seulement par `verify_finish`) et
+  `OUTLINED_FUNCTION_15` (appelée seulement par `w1_encode`) ont chacune leur exception, après
+  vérification du corps (`mov #8380416 ; sdiv`) et des appelants dans le même objet ;
+- **ARM, `sign_finish`** : **pas d'exception**. La division `(Q−1)/(2γ2)` ne dépend pas de la boucle,
+  donc le compilateur la calcule une seule fois avant la boucle. Le DWARF l'attribue alors à une ligne
+  d'avant la boucle :
+
+| Niveau | Ligne indiquée par le DWARF | Ce qu'il y a à cette ligne |
+|---|---|---|
+| O3 | `result.rs:2176` ← `ml_dsa.rs:159` | `expand_mask(gamma1, &rho_prime, k)?` (rho_prime est **secret**) |
+| Os | `result.rs`, sans numéro | — |
+| Oz | `ml_dsa.rs:153` | `let mut c_tilde = [0u8; LAMBDA_DIV4];` |
+
+  Le code machine (vérifié avec `llvm-objdump`) est bien `mov #8380416 ; lsl (γ2 << 1) ; sdiv`. Mais
+  exempter la ligne 159 cacherait aussi tout ce qui serait inliné depuis `expand_mask`, qui manipule
+  un secret. On garde donc ces 3 suspects par configuration ARM, vérifiés à la main.
+
+Bilan pour 0.1.1, suspects x86 / ARM : O3 0 / 3, Os 0 / 3, Oz 1 / 4. Il reste `b % 5`
+(`conversion.rs:70`, vraie faute de cette version, corrigée en 0.2.0) et, sur ARM, la division
+déplacée.
 
 ## Ce qu'il faut retenir
 
@@ -157,10 +180,10 @@ que des données publiques.
 3. **Un diviseur passé en argument reste une vraie division**, même en O3, tant que la fonction
    n'est pas inlinée (`mod_pm` en 0.1.0, `w1_encode` en 0.5.0). Le danger dépend de ce qui est
    divisé (des secrets dans le premier cas, des constantes publiques dans le second).
-4. **Les numéros de ligne du DWARF peuvent mentir** à haut niveau d'optimisation (`result.rs:2176`).
-   En cas de doute, il faut lire le code machine.
-5. **ct-scan a besoin d'exceptions par ligne** (étape 5). Sans elles, on doit choisir entre un faux
-   positif et une exception trop large.
+4. **Les numéros de ligne du DWARF peuvent mentir** quand le compilateur déplace un calcul (ici,
+   hors de la boucle). En cas de doute, il faut lire le code machine.
+5. **ct-scan avait besoin d'exceptions par ligne** : c'est fait à l'étape 5. Elles règlent le cas x86,
+   mais pas le calcul déplacé sur ARM, où la « bonne » ligne n'existe plus dans le DWARF.
 
 ## Pour reproduire
 

@@ -10,6 +10,8 @@ pub struct Regle {
     pub arch: Architecture,
     /// Noms des instructions, tels que le désassembleur (Capstone) les écrit.
     pub mnemoniques: &'static [&'static str],
+    /// Identifiant stable, sans espace ni accent (rapport SARIF : `ruleId`).
+    pub id: &'static str,
     pub categorie: &'static str,
     pub explication: &'static str,
 }
@@ -18,12 +20,14 @@ pub const REGLES: &[Regle] = &[
     Regle {
         arch: Architecture::X86_64,
         mnemoniques: &["div", "idiv"],
+        id: "division-entiere",
         categorie: "division entière",
         explication: "la durée de DIV/IDIV dépend de la valeur des opérandes sur de nombreux processeurs x86",
     },
     Regle {
         arch: Architecture::Aarch64,
         mnemoniques: &["udiv", "sdiv"],
+        id: "division-entiere",
         categorie: "division entière",
         explication: "la durée de UDIV/SDIV dépend de la valeur des opérandes sur la plupart des cœurs ARM",
     },
