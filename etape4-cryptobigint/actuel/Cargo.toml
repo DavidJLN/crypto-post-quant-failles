@@ -1,0 +1,17 @@
+[package]
+name = "harness-cryptobigint"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Version figée : celle qu'on analyse (novembre 2026). `alloc` donne BoxedUint / BoxedMontyForm (RSA).
+crypto-bigint = { version = "=0.7.11", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+# Référence pour les tests : une autre bibliothèque de grands entiers, écrite par une autre équipe.
+num-bigint = "0.4"
+num-integer = "0.1"   # pgcd (Integer::gcd) pour num-bigint

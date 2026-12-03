@@ -1,0 +1,15 @@
+[package]
+name = "harness-cryptobigint-historique"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Témoin historique : la branche 0.5 (novembre 2023), encore très utilisée (elliptic-curve 0.13).
+crypto-bigint = { version = "=0.5.5", default-features = false }
+
+[dev-dependencies]
+num-bigint = "0.4"
