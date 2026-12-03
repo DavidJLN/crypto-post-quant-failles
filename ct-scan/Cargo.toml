@@ -1,0 +1,16 @@
+[package]
+name = "ct-scan"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+addr2line = "0.27.1"
+anyhow = "1.0.105"
+capstone = "0.14.0"
+clap = { version = "4.6.10", features = ["derive"] }
+gimli = { version = "0.34", default-features = false, features = ["read", "std", "endian-reader"] }
+object = "0.41.0"
+regex = "1.13.2"
+rustc-demangle = "0.1.28"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"

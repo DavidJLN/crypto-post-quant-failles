@@ -1,0 +1,24 @@
+# Configuration ct-scan pour la crate ml-dsa.
+#
+# Une division n'est signalée que si elle touche le code de ces crates
+# (directement, ou via une fonction inlinée dans leur code).
+perimetre = ["ml-dsa"]
+
+# --- Exceptions : divisions vérifiées à la main, qui ne portent que sur des données PUBLIQUES. ---
+# Chaque exception doit avoir une raison : quelqu'un doit pouvoir relire et contester ce choix.
+# Une exception s'applique si TOUS ses critères correspondent (sous-chaînes) :
+#   fonction = nom d'une fonction de la pile d'inlining
+#   source   = chemin d'un fichier source de la pile d'inlining
+
+[[public]]
+source = "core/src/slice/iter.rs"
+raison = "chunks()/chunks_exact() : nombre de blocs = longueur du tableau ÷ taille de bloc, deux valeurs fixées par le jeu de paramètres"
+
+[[public]]
+source = "core/src/iter/adapters/step_by.rs"
+raison = "NTT : `for start in (0..256).step_by(2 * len)` ; le pas 2*len est un compteur de boucle (1, 2, 4... 128), indépendant de la clé"
+
+[[public]]
+source = "hybrid-array-"
+fonction = "slice_as_chunks"
+raison = "découpage d'un tampon SHAKE en blocs de taille fixe : seule la LONGUEUR du tampon est divisée, jamais son contenu"

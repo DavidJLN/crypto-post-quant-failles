@@ -1,0 +1,140 @@
+//! Rendre lisibles les noms de fonctions et les chemins de fichiers source.
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+// `LazyLock` : la valeur est construite une seule fois, au premier usage.
+// Compiler une expression régulière coûte cher : on ne veut pas le refaire à chaque appel.
+
+/// Les identifiants de crate dans les noms démanglés : `ml_dsa[e43b8792c16cff08]`.
+static HASH_CRATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[0-9a-f]{8,16}\]").unwrap());
+
+/// Un "étage" d'entier typenum : `UInt<N, B1>` vaut 2·N + 1.
+static TYPENUM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"UInt<(UTerm|\d+), B([01])>").unwrap());
+
+/// Un chemin de module (`ml_dsa::module_lattice::algebra::`) devant un nom de type (`Elem`).
+static CHEMIN_MODULE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:[a-z_][a-z0-9_]*::)+([A-Z])").unwrap());
+
+/// Nom complet démanglé, sans identifiants de crate, avec les entiers typenum
+/// convertis en nombres décimaux.
+///
+/// `_RNvXs1_NtCs...` → `<ml_dsa::...::Elem<...> as ml_dsa::algebra::Decompose>::decompose::<523776>`
+pub fn nom_complet(brut: &str) -> String {
+    // `{:#}` = format "alternatif" : sans le hash final (`::h1234abcd...`).
+    let demangle = format!("{:#}", rustc_demangle::demangle(brut));
+    let mut s = HASH_CRATE.replace_all(&demangle, "").into_owned();
+
+    // typenum écrit les constantes en binaire sous forme de types imbriqués :
+    //   UInt<UInt<UInt<UTerm, B1>, B0>, B1>  =  0b101  =  5
+    // On remplace l'étage le plus profond par sa valeur, et on recommence
+    // jusqu'à ce qu'il n'y ait plus rien à remplacer.
+    s = s.replace("typenum::uint::", "").replace("typenum::bit::", "");
+    loop {
+        let suivant = TYPENUM
+            .replace_all(&s, |c: &regex::Captures| {
+                let haut: u128 = if &c[1] == "UTerm" { 0 } else { c[1].parse().unwrap_or(0) };
+                let bit: u128 = c[2].parse().unwrap_or(0);
+                haut.saturating_mul(2).saturating_add(bit).to_string()
+            })
+            .into_owned();
+        if suivant == s {
+            break;
+        }
+        s = suivant;
+    }
+    s
+}
+
+/// Nom court, pour l'affichage : on enlève les chemins de modules devant les types.
+///
+/// `<ml_dsa::module_lattice::algebra::Elem<ml_dsa::algebra::BaseField> as ml_dsa::algebra::Decompose>::decompose::<523776>`
+/// → `<Elem<BaseField> as Decompose>::decompose::<523776>`
+pub fn nom_court(complet: &str) -> String {
+    CHEMIN_MODULE.replace_all(complet, "$1").into_owned()
+}
+
+/// D'où vient un fichier source ?
+#[derive(Clone, Debug)]
+pub struct Origine {
+    /// Nom de la crate : "ml-dsa", "core", "sha3"... ou "local".
+    pub krate: String,
+    /// Chemin raccourci pour l'affichage : "ml-dsa-0.1.0-rc.2/src/algebra.rs".
+    pub court: String,
+}
+
+/// Déduit la crate d'origine à partir du chemin enregistré dans le DWARF.
+pub fn origine(chemin: &str) -> Origine {
+    let chemin = chemin.replace('\\', "/");
+
+    // Crate téléchargée depuis crates.io :
+    //   ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ml-dsa-0.1.0-rc.2/src/algebra.rs
+    if let Some(i) = chemin.find("/registry/src/") {
+        let reste = &chemin[i + "/registry/src/".len()..];
+        // On saute le dossier de l'index ("index.crates.io-...").
+        if let Some((_, apres_index)) = reste.split_once('/') {
+            let dossier = apres_index.split('/').next().unwrap_or("");
+            return Origine { krate: nom_sans_version(dossier), court: apres_index.to_string() };
+        }
+    }
+
+    // Bibliothèque standard de Rust : /rustc/<hash>/library/core/src/slice/iter.rs
+    if let Some(i) = chemin.find("/library/") {
+        let apres = &chemin[i + "/library/".len()..];
+        let krate = apres.split('/').next().unwrap_or("std").to_string();
+        return Origine { krate, court: apres.to_string() };
+    }
+
+    // Sinon : notre propre code (harness...). On garde les 3 derniers éléments du chemin.
+    let morceaux: Vec<&str> = chemin.rsplit('/').take(3).collect();
+    let court = morceaux.into_iter().rev().collect::<Vec<_>>().join("/");
+    Origine { krate: "local".into(), court }
+}
+
+/// "ml-dsa-0.1.0-rc.2" → "ml-dsa" : on coupe au premier tiret suivi d'un chiffre.
+fn nom_sans_version(dossier: &str) -> String {
+    let octets = dossier.as_bytes();
+    for (i, &c) in octets.iter().enumerate() {
+        if c == b'-' && octets.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+            return dossier[..i].to_string();
+        }
+    }
+    dossier.to_string()
+}
+
+/// Les noms de crate s'écrivent "ml-dsa" sur crates.io mais "ml_dsa" dans le code.
+pub fn normaliser_crate(nom: &str) -> String {
+    nom.replace('-', "_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typenum_decode() {
+        // 0b101 = 5
+        let s = "f::<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm, typenum::bit::B1>, typenum::bit::B0>, typenum::bit::B1>>";
+        assert_eq!(nom_complet(s), "f::<5>");
+    }
+
+    #[test]
+    fn nom_court_enleve_les_modules() {
+        let s = "<ml_dsa::module_lattice::algebra::Elem<ml_dsa::algebra::BaseField> as ml_dsa::algebra::Decompose>::decompose::<523776>";
+        assert_eq!(nom_court(s), "<Elem<BaseField> as Decompose>::decompose::<523776>");
+    }
+
+    #[test]
+    fn origine_registry() {
+        let o = origine("/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ml-dsa-0.1.0-rc.2/src/algebra.rs");
+        assert_eq!(o.krate, "ml-dsa");
+        assert_eq!(o.court, "ml-dsa-0.1.0-rc.2/src/algebra.rs");
+    }
+
+    #[test]
+    fn origine_std() {
+        let o = origine("/rustc/abc123/library/core/src/slice/iter.rs");
+        assert_eq!(o.krate, "core");
+    }
+}
