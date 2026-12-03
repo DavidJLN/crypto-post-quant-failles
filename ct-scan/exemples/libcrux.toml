@@ -1,0 +1,72 @@
+# Configuration de ct-scan pour libcrux (Cryspen) : libcrux-ml-kem et libcrux-ml-dsa 0.0.12.
+#
+# Périmètre : les deux crates étudiées, et les deux petites crates de libcrux qui manipulent
+# directement les secrets :
+#   - libcrux-intrinsics : enveloppes autour des instructions AVX2 / NEON ;
+#   - libcrux-secrets    : types « entier secret » (I16, I32…) et leurs opérations.
+# libcrux-sha3 (hachage) reste hors périmètre, comme sha2 / sha3 pour les autres crates.
+perimetre = ["libcrux-ml-kem", "libcrux-ml-dsa", "libcrux-intrinsics", "libcrux-secrets"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification dans le code source ET dans le code machine.
+# Vérifié sur libcrux-ml-kem / libcrux-ml-dsa 0.0.12, rustc 1.100.1. Aucune n'apparaît à O3 sauf `xy`.
+
+# ------------------------------------------------------------------ ML-KEM
+
+[[public]]
+source = "libcrux-ml-kem-0.0.12/src/sampling.rs"
+fonction = "sample_from_binomial_distribution_3"
+raison = """sampling.rs:255 : `let offset = (outcome_set / 6) as usize;` où outcome_set est le COMPTEUR de la boucle
+`(0..24).step_by(6)` (0, 6, 12, 18 : toujours les mêmes valeurs). Le bruit secret (coin_toss_outcomes) n'est
+jamais divisé. Vérifié avec llvm-objdump à -Oz, portable::generate_keypair::<2,…> : x86 `push 6 ; pop r15` puis
+`mov eax, edx ; cdq ; idiv r15d` où edx = valeur renvoyée par StepBy::next ; ARM `mov w20, #6` puis
+`sdiv w8, w1, w20` où w1 = valeur renvoyée par StepBy::next. Seulement à -Os/-Oz (à O3 : multiplication)"""
+
+[[public]]
+source = "libcrux-ml-kem-0.0.12/src/vector/portable/sampling.rs"
+fonction = "rej_sample"
+raison = """vector/portable/sampling.rs:10 : `for i in 0..a.len() / 3` : LONGUEUR du tampon (24 octets), pas son contenu.
+En plus, rej_sample sert à SampleNTT, qui construit la matrice A à partir de rho : public"""
+
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "deserialize_then_decompress_"
+raison = """chunks_exact (ChunksExact::new, iter.rs:1850) appelé par deserialize_then_decompress_5/…, chemin AVX2 de
+decapsulate : `len % taille_de_bloc`. Seule la LONGUEUR de la tranche du chiffré est divisée (vérifié avec
+llvm-objdump, x86 -Oz : `push 0xa ; pop rsi ; mov rax, r12 ; div rsi` où r12 = longueur renvoyée dans rdx)"""
+
+# ------------------------------------------------------------------ ML-DSA
+
+[[public]]
+source = "libcrux-ml-dsa-0.0.12/src/sample.rs"
+fonction = "sample_up_to_four_ring_elements_flat"
+raison = """sample.rs:84 : `fn xy(index, width) { (index / width, index % width) }` : position (ligne, colonne) de
+l'élément de la matrice A, numéro d'élément ÷ nombre de colonnes. Ce sont des paramètres PUBLICS du jeu ML-DSA,
+et A dérive de rho, public. `columns` est passé en argument : vraie division à TOUS les niveaux (O3 compris)"""
+
+[[public]]
+source = "libcrux-ml-dsa-0.0.12/src/simd/portable/sample.rs"
+fonction = "rejection_sample_less_than_field_modulus"
+raison = """simd/portable/sample.rs:23 : `for i in 0..randomness.len() / 3` : LONGUEUR du tampon. Cette fonction sert
+à ExpandA (coefficients < q), à partir de rho : public. (Les secrets s1, s2 passent par less_than_eta : pas de division)"""
+
+[[public]]
+source = "libcrux-ml-dsa-0.0.12/src/encoding/t1.rs"
+fonction = "t1::deserialize"
+raison = """encoding/t1.rs:24 : `&serialized[i * 10..(i + 1) * 10]` : division AJOUTÉE par le compilateur (-Oz) pour vérifier
+les bornes d'un coup (longueur ÷ 10), comme fips203 0.1.2. De toute façon t1 fait partie de la clé PUBLIQUE"""
+
+[[public]]
+source = "libcrux-ml-dsa-0.0.12/src/helper.rs"
+fonction = "t1_deserialize"
+raison = """helper.rs:75 (macro cloop, chunks_exact) inlinée dans t1_deserialize : longueur ÷ taille de bloc.
+t1 fait partie de la clé PUBLIQUE"""
+
+[[public]]
+source = "libcrux-ml-dsa-0.0.12/src/helper.rs"
+fonction = "gamma1_deserialize"
+raison = """ATTENTION, fonction qui traite un SECRET : elle décode le masque y (ExpandMask, sample.rs:406-422).
+Mais la division vient de helper.rs:75 (macro cloop → chunks_exact(5) ou (9)) et porte sur la LONGUEUR de la
+tranche (10 ou 18 octets, fixée par γ1), pas sur son contenu. Vérifié avec llvm-objdump -Oz : x86 `mov rax, rsi`
+(rsi = 2e argument = longueur de `serialized`) puis `push 5 ; pop rsi ; div rsi` ; ARM `mov w9, #5 ;
+udiv x9, x1, x9` (x1 = longueur). L'exception est limitée à helper.rs (macros de boucle seulement) pour ne pas
+masquer une vraie division sur y qui serait inlinée dans gamma1_deserialize"""

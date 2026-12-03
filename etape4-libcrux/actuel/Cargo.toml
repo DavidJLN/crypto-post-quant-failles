@@ -1,0 +1,33 @@
+# Harness pour analyser libcrux (Cryspen) avec ct-scan : ML-KEM et ML-DSA.
+
+[package]
+name = "harness-libcrux"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Sans les features par défaut (std, rand) : on fournit nous-mêmes graines et aléas.
+# Seule l'implémentation « portable » (Rust pur) est compilée sur toutes les cibles.
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem512", "mlkem768", "mlkem1024"] }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["mldsa44", "mldsa65", "mldsa87"] }
+
+# libcrux contient aussi des implémentations vectorielles, choisies À L'EXÉCUTION selon le
+# processeur. Il faut les compiler pour les analyser : AVX2 sur x86_64, NEON sur aarch64.
+# Cargo ajoute ces features à celles du dessus, mais seulement pour la cible concernée.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["simd256"] }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["simd256"] }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["simd128"] }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false, features = ["simd128"] }
+
+[dev-dependencies]
+# Références INDÉPENDANTES pour les tests (autre équipe, déjà recoupées avec RustCrypto aux étapes
+# précédentes). Compilées seulement pour `cargo test` : le scan (`cargo build --lib`) ne les voit pas.
+fips203 = { version = "=0.5.0", default-features = false, features = ["ml-kem-512", "ml-kem-768", "ml-kem-1024"] }
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
