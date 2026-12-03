@@ -1,0 +1,12 @@
+[package]
+name = "harness-mldsa-fixed"
+version = "0.1.0"
+edition = "2024"
+
+# Le code source est partagé avec ../vuln : on pointe vers le fichier commun.
+[lib]
+path = "../harness.rs"
+
+[dependencies]
+# 0.1.0-rc.3 : première version corrigée (réduction de Barrett, PR #1144).
+ml-dsa = { version = "=0.1.0-rc.3", default-features = false }

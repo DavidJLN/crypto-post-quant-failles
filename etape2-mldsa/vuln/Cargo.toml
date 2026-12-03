@@ -1,0 +1,13 @@
+[package]
+name = "harness-mldsa-vuln"
+version = "0.1.0"
+edition = "2024"
+
+# Le code source est partagé avec ../fixed : on pointe vers le fichier commun.
+[lib]
+path = "../harness.rs"
+
+[dependencies]
+# "=" impose EXACTEMENT cette version.
+# 0.1.0-rc.2 : dernière version vulnérable (division matérielle dans `decompose`).
+ml-dsa = { version = "=0.1.0-rc.2", default-features = false }
