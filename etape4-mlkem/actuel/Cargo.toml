@@ -1,0 +1,19 @@
+# Harness pour analyser ml-kem (FIPS 203, ex-Kyber) avec ct-scan.
+#
+# Comme pour ml-dsa (étape 2), ce petit crate ne fait qu'APPELER la bibliothèque avec des
+# types concrets (MlKem512 / 768 / 1024), pour que le compilateur génère vraiment le code
+# des fonctions génériques (monomorphisation). C'est ce code-là que ct-scan désassemble.
+
+[package]
+name = "harness-mlkem"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Version épinglée (« = ») : les résultats d'analyse ne valent que pour CETTE version.
+# Pas de features par défaut (« alloc ») : on veut le code le plus proche de l'embarqué.
+ml-kem = { version = "=0.3.4", default-features = false }

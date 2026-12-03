@@ -1,0 +1,19 @@
+# ml-kem 0.1.1 : CORRIGÉE (« Fix potential Kyberslash attack », RustCrypto/KEMs#18).
+[package]
+name = "harness-mlkem-fixed"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../harness.rs"
+
+[features]
+default = ["traits-kem"]
+# En 0.1.1, le trait Decapsulate vient de la crate `kem` (dépendance activée par la feature).
+traits-kem = ["dep:kem"]
+
+[dependencies]
+ml-kem = { version = "=0.1.1", default-features = false, features = ["deterministic"] }
+# Même version que celle qu'utilise ml-kem 0.1.1, sinon ce serait un AUTRE trait Decapsulate.
+kem = { version = "=0.3.0-pre.0", optional = true }

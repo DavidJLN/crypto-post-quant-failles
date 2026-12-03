@@ -1,0 +1,23 @@
+# ml-kem 0.1.0 : VULNÉRABLE (division par q dans compress, type KyberSlash).
+[package]
+name = "harness-mlkem-vuln"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../harness.rs"
+
+[features]
+# Déclarée ici aussi (désactivée) pour que `#[cfg(feature = "traits-kem")]` soit connu.
+traits-kem = []
+
+[dependencies]
+# « deterministic » : donne accès à generate_deterministic / encapsulate_deterministic.
+#
+# La 0.1.0 a été RETIRÉE (« yanked ») de crates.io : Cargo refuse `=0.1.0` pour un nouveau projet.
+# On demande donc « 0.1 » ici, puis on force la 0.1.0 dans Cargo.lock avec :
+#     cargo update -p ml-kem --precise 0.1.0
+# (autorisé pour une version retirée depuis Cargo 1.78). C'est Cargo.lock qui fait foi :
+# ne pas le supprimer, sinon Cargo reprendrait la 0.1.1.
+ml-kem = { version = "0.1", default-features = false, features = ["deterministic"] }

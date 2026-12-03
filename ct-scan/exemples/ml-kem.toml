@@ -1,0 +1,31 @@
+# Configuration ct-scan pour ml-kem (FIPS 203).
+#
+# Périmètre : les crates qui manipulent des secrets avec de l'arithmétique.
+#   - ml-kem         : le schéma lui-même (compression, encodage, chiffrement interne)
+#   - module-lattice : l'arithmétique des polynômes (NTT, réductions modulo q), sortie de ml-kem en 0.3
+#   - ctutils        : les comparaisons / sélections censées être en temps constant
+perimetre = ["ml-kem", "module-lattice", "ctutils"]
+
+# Exceptions : ajoutées une par une, APRÈS avoir vérifié à la main que la division
+# ne porte que sur des données publiques.
+#
+# Vérification faite sur ml-kem 0.3.4 + module-lattice 0.2.4 : `grep -rn "chunks"` ne trouve que
+# 3 sites d'appel. À REFAIRE à chaque changement de version : le compilateur n'inline pas
+# `Chunks::size` dans l'appelant, donc la pile d'inlining ne montre pas QUI découpe le tableau.
+
+[[public]]
+source = "core/src/slice/iter.rs"
+raison = """chunks()/chunks_exact() : nombre de blocs = longueur ÷ taille de bloc, deux tailles fixes.
+Sites : module-lattice encoding.rs:97-98 et 122-123 (byte_encode/byte_decode, 256 coefficients ÷ pas typenum) ;
+ml-kem algebra.rs:60 (rej_uniform, longueur du tampon SHAKE ÷ 3, tampon dérivé de rho qui est public)."""
+
+# Les deux exceptions suivantes ne servent que pour les anciennes versions (0.1.x, ../etape4-mlkem/historique).
+
+[[public]]
+source = "core/src/iter/adapters/step_by.rs"
+raison = "NTT de ml-kem 0.1.x (algebra.rs:353/376 en 0.1.0, 357/380 en 0.1.1) : `for start in (0..256).step_by(2 * len)`, le pas est un compteur de boucle (2, 4... 256), indépendant de la clé"
+
+[[public]]
+source = "block-buffer-"
+fonction = "split_blocks"
+raison = "SHA3-512 (fonction G de FIPS 203) via block-buffer 0.10 : data.len() ÷ taille de bloc (72). Seule la LONGUEUR de l'entrée est divisée, et elle est fixe (32 ou 64 octets)"
