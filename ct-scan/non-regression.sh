@@ -28,6 +28,11 @@
 #   6. libcrux (Cryspen : ML-KEM + ML-DSA, chemins portable + AVX2 / NEON)
 #        0.0.12 : version actuelle                  -> rien ne doit être trouvé (8 exceptions vérifiées)
 #
+#   7. crypto-bigint (RustCrypto : grands entiers, base de RSA et des courbes elliptiques)
+#        0.5.5  : mul_mod_special<1> appelle __umodti3 -> DOIT être trouvée (mul_mod.rs:16) ;
+#                 shl sur U384 : `shift % 384` = div à -Oz (shl.rs:86), attendue aussi
+#        0.7.11 : version actuelle                  -> rien ne doit être trouvé (7 exceptions vérifiées)
+#
 # Usage (depuis WSL) : bash non-regression.sh
 
 ICI="$(cd "$(dirname "$0")" && pwd)"
@@ -131,5 +136,14 @@ doit_etre_propre etape4-slhdsa/actuel            exemples/slh-dsa.toml
 # de matrice ou la clé publique (vérifiées dans le code machine, voir exemples/libcrux.toml). Pas de témoin
 # historique : aucune version publiée sur crates.io (depuis juillet 2024) ne divise un secret.
 doit_etre_propre etape4-libcrux/actuel           exemples/libcrux.toml
+
+# crypto-bigint 0.5.5 : (a × b) % (2^64 − c) sur 128 bits. Aucune instruction ne divise 128 bits :
+# le compilateur APPELLE __umodti3, ce que ct-scan détecte depuis l'étape 5 (« appel à une routine de
+# division »). Et shl sur U384 réduit le décalage par `% 384`, une vraie division à -Oz.
+# En 0.7.11 : mul_rem en temps constant et bounded_shl_assign ; les divisions restantes sont dans des
+# fonctions _vartime ou portent sur des tailles publiques (voir exemples/crypto-bigint.toml).
+doit_trouver     etape4-cryptobigint/historique  exemples/crypto-bigint.toml "crypto-bigint-0.5.5/src/uint/mul_mod.rs:16" \
+                 "crypto-bigint-0.5.5/src/uint/shl.rs:86"
+doit_etre_propre etape4-cryptobigint/actuel      exemples/crypto-bigint.toml
 
 exit $echec

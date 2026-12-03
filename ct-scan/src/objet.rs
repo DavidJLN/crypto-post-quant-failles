@@ -20,7 +20,7 @@ use object::{
     Architecture, Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionIndex, SectionKind,
     SymbolKind,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// Le type de "lecteur" DWARF utilisé par gimli : des octets partagés (`Rc`), little-endian.
@@ -51,8 +51,27 @@ pub struct ObjetCharge {
     pub nom: String,
     pub arch: Architecture,
     pub fonctions: Vec<Fonction>,
+    /// Relocations des sections de CODE : adresse virtuelle du « trou » → nom du symbole visé.
+    /// Sert à savoir quelle fonction un `call` / `bl` appelle (cible encore inconnue dans un .o).
+    relocations_code: BTreeMap<u64, String>,
     /// Le contexte DWARF (absent si le binaire a été compilé sans informations de débogage).
     dwarf: Option<addr2line::Context<Lecteur>>,
+}
+
+/// Le symbole visé par une relocation située DANS l'instruction [adresse, adresse + taille).
+/// x86 : `call` = E8 + 4 octets, la relocation commence 1 octet après le début ;
+/// ARM : `bl` = 4 octets, la relocation est au début de l'instruction.
+fn cible_dans(relocations: &BTreeMap<u64, String>, adresse: u64, taille: u64) -> Option<&str> {
+    relocations
+        .range(adresse..adresse + taille)
+        .next()
+        .map(|(_, nom)| nom.as_str())
+}
+
+/// Les appels internes visent parfois la SECTION de la fonction (« .text.nom ») plutôt que le
+/// symbole : on garde seulement le nom.
+fn nom_de_cible(nom: &str) -> &str {
+    nom.strip_prefix(".text.").unwrap_or(nom)
 }
 
 /// Charge un fichier : soit une archive (.rlib, .a) qui contient des .o, soit un .o.
@@ -121,7 +140,34 @@ fn charger_objet(nom: String, octets: &[u8]) -> Result<ObjetCharge> {
         });
     }
 
-    // --- 3. On charge le DWARF en remplissant ses trous (relocations). ---
+    // --- 3. Les relocations des sections de code : qui appelle quoi. ---
+    let mut relocations_code = BTreeMap::new();
+    for section in fichier.sections() {
+        let Some(&base) = bases.get(&section.index()) else { continue };
+        for (position, relocation) in section.relocations() {
+            let nom = match relocation.target() {
+                RelocationTarget::Symbol(index) => {
+                    let symbole = fichier.symbol_by_index(index)?;
+                    // Symbole de section (sans nom propre) : on prend le nom de la section.
+                    match symbole.name() {
+                        Ok(n) if !n.is_empty() => n.to_string(),
+                        _ => symbole
+                            .section_index()
+                            .and_then(|s| fichier.section_by_index(s).ok())
+                            .and_then(|s| s.name().ok().map(String::from))
+                            .unwrap_or_default(),
+                    }
+                }
+                RelocationTarget::Section(index) => {
+                    fichier.section_by_index(index)?.name().unwrap_or("").to_string()
+                }
+                _ => continue,
+            };
+            relocations_code.insert(base + position, nom_de_cible(&nom).to_string());
+        }
+    }
+
+    // --- 4. On charge le DWARF en remplissant ses trous (relocations). ---
     let a_du_dwarf = fichier.section_by_name(".debug_info").is_some();
     let dwarf = if a_du_dwarf {
         let charger = |id: gimli::SectionId| -> Result<Lecteur, gimli::Error> {
@@ -134,7 +180,7 @@ fn charger_objet(nom: String, octets: &[u8]) -> Result<ObjetCharge> {
         None
     };
 
-    Ok(ObjetCharge { nom, arch: fichier.architecture(), fonctions, dwarf })
+    Ok(ObjetCharge { nom, arch: fichier.architecture(), fonctions, relocations_code, dwarf })
 }
 
 /// Lit une section (par exemple ".debug_line") et applique ses relocations :
@@ -180,7 +226,46 @@ fn section_relogee(
     Ok(octets)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relocs() -> BTreeMap<u64, String> {
+        // x86 : `call` = E8 + 4 octets d'adresse : la relocation est 1 octet APRÈS le début.
+        // ARM : `bl` = 4 octets, la relocation est au début de l'instruction.
+        BTreeMap::from([(0x1001, "__udivti3".to_string()), (0x2000, "memcpy".to_string())])
+    }
+
+    #[test]
+    fn cible_dans_l_instruction() {
+        // call à 0x1000, longueur 5 : la relocation en 0x1001 est dedans.
+        assert_eq!(cible_dans(&relocs(), 0x1000, 5), Some("__udivti3"));
+        // bl à 0x2000, longueur 4.
+        assert_eq!(cible_dans(&relocs(), 0x2000, 4), Some("memcpy"));
+    }
+
+    #[test]
+    fn cible_hors_de_l_instruction() {
+        // Instruction juste avant : 0xffb..0x1000 (exclu).
+        assert_eq!(cible_dans(&relocs(), 0x0ffb, 5), None);
+        // Instruction juste après : commence en 0x1002.
+        assert_eq!(cible_dans(&relocs(), 0x1002, 5), None);
+    }
+
+    #[test]
+    fn nom_de_cible_nettoye() {
+        // Les appels internes visent parfois la SECTION de la fonction (« .text.nom »).
+        assert_eq!(nom_de_cible(".text.__udivti3"), "__udivti3");
+        assert_eq!(nom_de_cible("__udivti3"), "__udivti3");
+    }
+}
+
 impl ObjetCharge {
+    /// Le symbole appelé par l'instruction [adresse, adresse + taille), s'il y a une relocation.
+    pub fn cible_appel(&self, adresse: u64, taille: u64) -> Option<&str> {
+        cible_dans(&self.relocations_code, adresse, taille)
+    }
+
     /// Pour une adresse, renvoie la pile d'inlining, du plus profond au plus externe.
     pub fn pile(&self, adresse: u64) -> Vec<Cadre> {
         let Some(ctx) = &self.dwarf else { return Vec::new() };

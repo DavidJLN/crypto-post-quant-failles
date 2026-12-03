@@ -160,8 +160,13 @@ rust-crypto/
 │   ├── actuel/               harness pour slh-dsa 0.2.0-rc.5 (les 12 jeux de paramètres)
 │   └── RESULTATS.md          ce qu'on a trouvé
 │
-└── etape4-libcrux/        ← ÉTAPE 4 (suite) : libcrux (Cryspen), en partie vérifiée formellement
-    ├── actuel/               harness pour libcrux-ml-kem + libcrux-ml-dsa 0.0.12 (portable + AVX2 / NEON)
+├── etape4-libcrux/        ← ÉTAPE 4 (suite) : libcrux (Cryspen), en partie vérifiée formellement
+│   ├── actuel/               harness pour libcrux-ml-kem + libcrux-ml-dsa 0.0.12 (portable + AVX2 / NEON)
+│   └── RESULTATS.md          ce qu'on a trouvé
+│
+└── etape4-cryptobigint/   ← ÉTAPE 4 (suite) : crypto-bigint, les grands entiers (RSA, courbes elliptiques)
+    ├── actuel/               harness pour crypto-bigint 0.7.11 (Uint, BoxedUint, Montgomery)
+    ├── historique/           témoin 0.5.5 (division 128 bits par appel à __umodti3)
     └── RESULTATS.md          ce qu'on a trouvé
 ```
 
@@ -437,6 +442,32 @@ configuration. Elles sont **toutes sans danger** (compteurs de boucle, longueurs
 matrice publique), mais il a fallu le vérifier une par une dans le code machine. Voir
 [`etape4-libcrux/RESULTATS.md`](etape4-libcrux/RESULTATS.md).
 
+### Étape 4 (suite) : `crypto-bigint`, les grands entiers
+
+**But** : analyser la base de RSA et des courbes elliptiques de RustCrypto. Ce n'est pas de la crypto
+post-quantique, mais une division sur un secret y toucherait beaucoup de monde.
+
+```bash
+(cd etape4-cryptobigint/actuel && cargo test --release)       # 15 tests, comparés à num-bigint
+(cd etape4-cryptobigint/historique && cargo test --release)   # 2 tests
+cd ct-scan
+bash scan-matrice.sh ../etape4-cryptobigint/actuel exemples/crypto-bigint.toml
+```
+
+Trois nouveautés :
+- **les API `_vartime`** : la crate annonce par le nom les fonctions à temps variable. Leurs divisions
+  sont normales, mais il faut vérifier **qui les appelle**. On a construit le graphe d'appels du code
+  machine : seules d'autres fonctions `_vartime` les appellent ;
+- **le critère `englobante`** (ct-scan) : il ne regarde que la fonction qui contient la division.
+  Ainsi, une fonction `_vartime` inlinée dans du code en temps constant reste signalée ;
+- **les divisions cachées dans un appel** : `u128 % u128` n'existe pas en une instruction. Le
+  compilateur appelle `__umodti3`, et ct-scan ne voyait que le `call`. Il reconnaît maintenant ces
+  routines. C'est ainsi qu'il trouve, dans la 0.5.5, `mul_mod_special` (`mul_mod.rs:16`).
+
+Résultat sur la 0.7.11 : 26 / 24 suspects (x86 / ARM, O3) sans exception, **0** avec les 7
+exceptions vérifiées. Les failles corrigées en 0.7.6 et 0.7.11 étaient des branchements (phase 2).
+Voir [`etape4-cryptobigint/RESULTATS.md`](etape4-cryptobigint/RESULTATS.md).
+
 ### Étape 5 : durcir l'outil
 
 **Premier chantier : les exceptions par numéro de ligne.** Jusqu'ici, une exception visait un
@@ -564,6 +595,18 @@ Le cas le plus intéressant : une division **au milieu du tirage du bruit secret
 jamais sur le bruit. **Bilan des trois implémentations de ML-KEM et des trois de ML-DSA** (RustCrypto,
 IntegrityChain, Cryspen) : aucune division matérielle sur un secret, et les mêmes octets en sortie.
 
+Analyse de `crypto-bigint` (nombre de suspects, x86 / ARM) :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **0.5.5** (témoin) | 1 / 1 : `mul_mod.rs:16` (`__umodti3`) | 2 / 2 (même ligne) | 2 / 2 : + `shl.rs:86` (`div`) |
+| **0.7.11** sans exception | 26 / 24 | 15 / 15 | 19 / 19 |
+| **0.7.11** avec les 7 exceptions vérifiées | 0 | 0 | 0 |
+
+Les divisions de la 0.7.11 sont dans des fonctions `_vartime` (racine carrée, conversion en chaîne),
+ou portent sur une **taille** (nombre de bits, longueur en octets). Les deux fautes de la 0.5.5 ont
+disparu du code machine de la 0.7.11.
+
 ---
 
 ## 7. Feuille de route
@@ -574,8 +617,8 @@ IntegrityChain, Cryspen) : aucune division matérielle sur un secret, et les mê
 | 1 | Voir une division dans l'assembleur | ✅ |
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
-| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅ (+ 3 témoins historiques en non-régression) | ✅ |
-| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅ ; reste plusieurs versions de rustc | 🔶 |
+| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅ (+ 4 témoins historiques en non-régression) | ✅ |
+| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅ ; reste les branches `master` (ml-kem, slh-dsa) et plusieurs versions de rustc | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 

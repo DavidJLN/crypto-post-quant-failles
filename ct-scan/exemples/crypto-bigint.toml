@@ -1,0 +1,66 @@
+# Configuration ct-scan pour crypto-bigint (RustCrypto, https://github.com/RustCrypto/crypto-bigint).
+#
+# Périmètre :
+#   - crypto-bigint : grands entiers (Uint, BoxedUint) et arithmétique modulaire (Montgomery) ;
+#   - ctutils       : les primitives « temps constant » qu'il utilise (Choice, CtOption, sélections).
+# NB : le code générique (Uint<LIMBS>) est compilé dans la .rlib du HARNESS ; le code non générique
+# (BoxedUint, conversions en chaîne…) est TOUJOURS compilé, même si le harness ne l'appelle pas.
+perimetre = ["crypto-bigint", "ctutils"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main dans le code source ET dans le
+# graphe d'appels du code machine (relocations, 6 configurations) : aucune fonction en temps
+# constant n'appelle les fonctions `_vartime` ci-dessous. Vérifié sur crypto-bigint 0.7.11.
+# `englobante` (et non `fonction`) : l'exception ne vaut que si la fonction QUI CONTIENT la
+# division est elle-même `_vartime`. Une fonction `_vartime` inlinée dans une fonction en temps
+# constant resterait signalée.
+
+[[public]]
+source = "crypto-bigint-"
+englobante = "_vartime"
+raison = """API déclarée « temps variable » par son nom : floor_sqrt_assign_vartime (utilise u64::isqrt de Rust,
+qui divise : int_sqrt.rs), wrapping_shl/shr(_assign)_vartime (`shift % bits_precision`). Les versions en temps
+constant sont différentes : floor_sqrt passe par sqrt_rem_word (branche VARTIME = false de sqrt_rem_small),
+wrapping_shl/shr par u32_rem. Graphe d'appels : ces fonctions ne sont appelées que par d'autres fonctions _vartime"""
+
+[[public]]
+source = "crypto-bigint-0.7.11/src/uint/ref_type/sqrt.rs"
+englobante = "sqrt_rem_normalized::<true>"
+raison = """Instance « temps variable » de sqrt_rem_normalized<const VARTIME: bool> (VARTIME = true) : elle appelle
+u64::isqrt, qui divise. Graphe d'appels (6 configurations) : seul appelant = BoxedUint::floor_sqrt_assign_vartime
+(sqrt.rs:70). La racine en temps constant utilise l'instance <false> (sqrt.rs:31), qui n'a pas de division"""
+
+[[public]]
+source = "crypto-bigint-0.7.11/src/uint/encoding.rs"
+englobante = "radix_"
+raison = """Conversion en chaîne de caractères (base 2 à 36) : radix_decode_str, radix_encode_limbs_mut_to_string.
+Les seules fonctions publiques qui les utilisent s'appellent from_str_radix_vartime / to_string_radix_vartime
+(graphe d'appels : radix_encode_limbs_mut_to_string ← radix_encode_limbs_to_string ← to_string_radix_vartime)"""
+
+[[public]]
+source = "crypto-bigint-0.7.11/src/primitives.rs"
+englobante = "u32_rem"
+lignes = [209]
+raison = """u32_rem(n, d) : reste « en temps constant pour un diviseur d donné » (méthode de Lemire, Kaser et Kurz).
+La seule division est `u64::MAX / d` ; n (le décalage, peut-être secret) n'est que multiplié. Appelants :
+wrapping_shl/shr en temps constant, avec d = Self::BITS ou bits_precision(), la PRÉCISION de l'entier, publique"""
+
+[[public]]
+source = "crypto-bigint-0.7.11/src/modular/safegcd.rs"
+lignes = [357]
+raison = """safegcd::iterations(bits) : nombre de tours de l'algorithme d'inversion / pgcd (Bernstein-Yang),
+(45907·bits + 30179) / 19929. Appelée avec Uint::<LIMBS>::BITS ou bits_precision : la PRÉCISION, publique.
+Commentaire de l'auteur : « the number of iterations we perform which is leaked in timing information »"""
+
+[[public]]
+source = "core/src/slice/iter.rs"
+englobante = "ChunksExactMut<"
+raison = """<ChunksExactMut<…> as TrustedRandomAccessNoCoerce>::size : longueur ÷ taille du morceau. Appels :
+encoding.rs (to_be/le_bytes, découpage par Limb::BYTES = 8), boxed_monty_form/mul.rs:301 (chunks_exact_mut(2)).
+Seule la LONGUEUR du tableau est divisée, jamais son contenu"""
+
+[[public]]
+source = "core/src/num/uint_macros.rs"
+englobante = "Chunks<u8>, core::slice::iter::IterMut<crypto_bigint::limb::Limb>>"
+raison = """Zip<Chunks<u8> ou RChunks<u8>, IterMut<Limb>>::new : nombre de morceaux = longueur.div_ceil(Limb::BYTES),
+pour lire des octets en mots (encoding.rs:339 rchunks, :361 chunks ; from_be/le_slice). Seule la LONGUEUR de
+l'entrée est divisée"""

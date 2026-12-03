@@ -1,7 +1,8 @@
 # ct-scan
 
 Détecte, dans le **code machine compilé** de crates Rust, les instructions dont la durée
-dépend des données (phase 1 : divisions matérielles `div`/`idiv` sur x86_64, `udiv`/`sdiv` sur aarch64).
+dépend des données (phase 1 : divisions matérielles `div`/`idiv` sur x86_64, `udiv`/`sdiv` sur aarch64,
+et appels aux routines de division du compilateur, comme `__udivti3` pour `u128 / u128`).
 Ces instructions peuvent créer des fuites temporelles (*timing side-channels*) quand elles
 traitent des secrets. Exemple réel : GHSA-hcp2-x6j4-29j7 dans `ml-dsa`.
 
@@ -40,6 +41,20 @@ raison = "(Q-1)/(2·γ2) : constante du standard et paramètre public"
 
 Tous les critères donnés doivent correspondre. Le plus précis est le meilleur : une exception trop
 large peut cacher une vraie faille.
+
+`fonction` est comparé à **toutes** les fonctions de la pile d'inlining. `englobante` (même syntaxe)
+ne regarde que la fonction qui **contient** la division dans le code machine (la première de la pile).
+C'est le bon choix pour une API à temps variable :
+
+```toml
+[[public]]
+source = "crypto-bigint-"
+englobante = "_vartime"
+raison = "API annoncée à temps variable ; graphe d'appels vérifié"
+```
+
+Avec `fonction = "_vartime"`, une fonction `_vartime` **inlinée** dans une fonction en temps constant
+serait masquée. C'est précisément la faute qu'on veut voir.
 
 `source` et `lignes` sont comparés à **chaque étage** de la pile d'inlining, et le fichier et la
 ligne doivent venir du **même** étage. Pour un étage extérieur, la ligne est celle de l'**appel**.
@@ -92,14 +107,19 @@ bash scan-matrice.sh ../etape4-slhdsa/actuel exemples/slh-dsa.toml
 # le harness compile aussi les chemins AVX2 / NEON)
 bash scan-matrice.sh ../etape4-libcrux/actuel exemples/libcrux.toml
 
+# crypto-bigint (périmètre crypto-bigint + ctutils ; exceptions avec `englobante`)
+bash scan-matrice.sh ../etape4-cryptobigint/actuel exemples/crypto-bigint.toml
+bash scan-matrice.sh ../etape4-cryptobigint/historique exemples/crypto-bigint.toml   # témoin 0.5.5
+
 # Écrire aussi un rapport SARIF par configuration (6 fichiers .sarif dans ~/rapports-sarif)
 SARIF=~/rapports-sarif bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
 
-# Tests de non-régression (14 harness) :
+# Tests de non-régression (16 harness) :
 #   à trouver : ml-dsa rc.2 (algebra.rs:67), ml-kem 0.1.0 (compress.rs:34), fips203 0.1.1 (helpers.rs),
-#               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées)
+#               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées),
+#               crypto-bigint 0.5.5 (mul_mod.rs:16 : call __umodti3 ; + shl.rs:86)
 #   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, fips203 0.1.2, fips203 0.5.0, fips204 0.5.0,
-#               fips205 0.5.0, slh-dsa 0.2.0-rc.5, libcrux 0.0.12
+#               fips205 0.5.0, slh-dsa 0.2.0-rc.5, libcrux 0.0.12, crypto-bigint 0.7.11
 #   corrigée  : fips204 0.1.1 (plus rien dans high_low.rs / helpers.rs) ; d'autres suspects connus
 #               restent (`b % 5`, et sur ARM une division publique attribuée à une mauvaise ligne)
 bash non-regression.sh
@@ -146,8 +166,8 @@ ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.c
 | Fichier | Rôle |
 |---|---|
 | `src/main.rs` | arguments, boucle d'analyse, regroupement, affichage |
-| `src/objet.rs` | lecture des archives/objets, relocations DWARF, pile d'inlining |
-| `src/regles.rs` | instructions considérées comme dangereuses, par architecture |
+| `src/objet.rs` | lecture des archives/objets, relocations (DWARF, et cibles des appels), pile d'inlining |
+| `src/regles.rs` | instructions considérées comme dangereuses, par architecture, et routines de division |
 | `src/noms.rs` | démanglage, décodage des constantes typenum, origine des fichiers source |
 | `src/config.rs` | lecture du fichier TOML (périmètre, exceptions) |
 | `src/sarif.rs` | rapport au format SARIF 2.1.0 (construction du JSON, sans lecture ni écriture de fichier) |
@@ -199,3 +219,15 @@ ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.c
   d'un harness, d'anciens `.rlib` peuvent y rester. En cas de doute, supprimer
   `~/cargo-target/scan/<nom-du-package>-*`. Ce dossier porte le nom du **package** Cargo du harness
   (unique), pas celui de son dossier (`vuln`, `actuel`… se répètent).
+- Les routines de division (`__udivti3`…) sont reconnues par le **nom** lu dans la relocation de
+  l'appel, donc seulement dans les `.o` non liés (les `.rlib`), ce que lit ct-scan. Dans un binaire
+  déjà lié, ce nom a disparu de l'instruction.
+- Pour une API à temps variable (`_vartime`), le danger n'est pas la division, c'est **qui l'appelle**.
+  Pour le vérifier, il faut construire le graphe d'appels :
+  - lancer `llvm-objdump -dr` sur chaque `.o` : la relocation de chaque `call` / `bl` nomme la cible
+    (sur x86, entre bibliothèques : `R_X86_64_GOTPCREL`) ;
+  - passer les noms de section (mangling « v0 », `.text._RNv…`) dans `rustfilt`, car `--demangle`
+    ne les décode pas ;
+  - enlever les hachages `::h…` et les suffixes `.llvm.N`.
+
+  Voir `../etape4-cryptobigint/RESULTATS.md`.

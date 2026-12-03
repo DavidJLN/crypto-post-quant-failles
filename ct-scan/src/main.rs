@@ -128,7 +128,16 @@ fn executer() -> Result<usize> {
 
                 for insn in instructions.iter() {
                     let mnemonique = insn.mnemonic().unwrap_or("");
-                    let Some(regle) = regles::trouver(obj.arch, mnemonique) else { continue };
+                    // Deux façons de diviser : une instruction de division, ou un appel à une
+                    // routine de division (dont on lit le nom dans la relocation de l'instruction).
+                    let (regle, texte) = if let Some(r) = regles::trouver(obj.arch, mnemonique) {
+                        (r, format!("{} {}", mnemonique, insn.op_str().unwrap_or("")))
+                    } else {
+                        let taille = insn.bytes().len() as u64;
+                        let cible = obj.cible_appel(insn.address(), taille).unwrap_or("");
+                        let Some(r) = regles::trouver_appel(obj.arch, mnemonique, cible) else { continue };
+                        (r, format!("{mnemonique} {cible}"))
+                    };
 
                     let constat = analyser(&obj, f, insn.address(), &perimetre, &config);
                     let cle = (
@@ -150,7 +159,7 @@ fn executer() -> Result<usize> {
                         objets: BTreeSet::new(),
                         occurrences: 0,
                     });
-                    entree.instructions.insert(format!("{} {}", mnemonique, insn.op_str().unwrap_or("")));
+                    entree.instructions.insert(texte);
                     entree.fonctions.insert(constat.fonction);
                     entree.objets.insert(obj.nom.clone());
                     entree.occurrences += 1;
