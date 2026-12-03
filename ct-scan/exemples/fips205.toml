@@ -1,0 +1,9 @@
+# Configuration ct-scan pour fips205 (IntegrityChain, https://github.com/integritychain/fips205).
+#
+# Périmètre :
+#   - fips205 : tout le schéma (WOTS+, XMSS, FORS, hypertree, encodages) est dans cette crate.
+#     SLH-DSA n'a pas d'arithmétique modulaire : les seules opérations sur des secrets sont des
+#     appels aux fonctions de hachage (sha2, sha3), hors périmètre.
+perimetre = ["fips205"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main dans le code source.
