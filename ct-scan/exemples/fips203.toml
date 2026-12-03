@@ -1,0 +1,24 @@
+# Configuration ct-scan pour fips203 (IntegrityChain, https://github.com/integritychain/fips203).
+#
+# Périmètre :
+#   - fips203 : tout le schéma (NTT, compression, encodage, échantillonnage) est dans cette crate
+#   - subtle  : comparaisons / sélections en temps constant (ct_eq, conditional_select) de decaps
+perimetre = ["fips203", "subtle"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main dans le code source.
+# Vérifié sur fips203 0.5.0 (et 0.1.x pour le témoin historique) + block-buffer 0.10.4.
+
+[[public]]
+source = "core/src/iter/adapters/step_by.rs"
+raison = "NTT (ntt.rs:25 et 77 en 0.5.0) : `for start in (0..256).step_by(2 * len)`, le pas est un compteur de boucle indépendant de la clé"
+
+[[public]]
+source = "block-buffer-"
+fonction = "split_blocks"
+raison = """Hachage SHA3/SHAKE : data.len() ÷ taille de bloc (72 ou 136). Seule la LONGUEUR de l'entrée est divisée,
+jamais son contenu. Appelants : h(ek), shake256_wiped (PRF s‖b, J z‖c), sha3_512_wiped (G) : longueurs fixées par le jeu de paramètres"""
+
+[[public]]
+source = "block-buffer-"
+fonction = "to_blocks_mut"
+raison = "Lecture SHAKE128 dans sample_ntt : longueur du tampon de sortie (3 octets) ÷ 168. Longueur constante ; en plus, la matrice A dérive de rho qui est public"

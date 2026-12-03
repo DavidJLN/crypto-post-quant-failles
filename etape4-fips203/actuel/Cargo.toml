@@ -1,0 +1,17 @@
+# Harness pour analyser fips203 (IntegrityChain) avec ct-scan.
+# Même rôle et mêmes fonctions exportées que ../../etape4-mlkem/actuel, pour comparer
+# deux implémentations indépendantes du même standard.
+
+[package]
+name = "harness-fips203"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Sans « default-rng » (pas besoin du générateur aléatoire du système : tout est déterministe),
+# mais avec les trois jeux de paramètres.
+fips203 = { version = "=0.5.0", default-features = false, features = ["ml-kem-512", "ml-kem-768", "ml-kem-1024"] }

@@ -1,0 +1,13 @@
+# fips203 0.1.2 (février 2024) : compress utilise une réduction de Barrett (« some constant-time work »).
+[package]
+name = "harness-fips203-fixed"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../harness.rs"
+
+[dependencies]
+fips203 = { version = "=0.1.2", default-features = false, features = ["ml-kem-512", "ml-kem-768", "ml-kem-1024"] }
+rand_core = "0.6"

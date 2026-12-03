@@ -1,0 +1,16 @@
+# fips203 0.1.1 (janvier 2024) : compress/decompress passent par `nearest()`, qui DIVISE
+# par un diviseur variable (q ou 2^d). L'API portait le suffixe `_vt` (« variable time ») :
+# l'auteur annonçait lui-même que ce n'était pas encore du temps constant.
+[package]
+name = "harness-fips203-vuln"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../harness.rs"
+
+[dependencies]
+fips203 = { version = "=0.1.1", default-features = false, features = ["ml-kem-512", "ml-kem-768", "ml-kem-1024"] }
+# Même version majeure que celle de fips203 0.1.x : c'est son trait RngCore qu'on implémente.
+rand_core = "0.6"
