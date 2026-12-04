@@ -1,0 +1,25 @@
+# Harness pour analyser hqc-kem (RustCrypto/KEMs) : HQC (Hamming Quasi-Cyclic, FIPS 207 en projet),
+# les 3 niveaux HQC-128 / 192 / 256.
+#
+# Version publiée 0.1.0-rc.0 (crates.io). Son code (src/) ne diffère du dépôt KEMs au commit b26db85
+# que par des tests (kem_impl.rs : générateur déterministe dans les tests), vérifié avec `diff -r` le
+# 4 décembre 2026.
+#
+# Pourquoi HQC : un KEM à base de CODES correcteurs (pas de réseaux euclidiens). Le déchiffrement
+# DÉCODE un mot bruité (Reed-Muller puis Reed-Solomon) : un décodeur dont la durée dépend du nombre
+# d'erreurs est une source de fuite connue (attaques de 2020-2022 sur HQC). Ici on cherche d'abord
+# les divisions ; les branchements viendront en phase 2.
+
+[package]
+name = "harness-hqc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Fonctionnalités par défaut : kgen, ecap, dcap, std. `std` active la détection À L'EXÉCUTION de
+# PCLMULQDQ sur x86_64 : le code PCLMULQDQ ET le code logiciel sont donc tous les deux dans le binaire.
+hqc-kem = "=0.1.0-rc.0"

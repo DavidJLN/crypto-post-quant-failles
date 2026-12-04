@@ -189,11 +189,18 @@ doit_etre_propre etape4-sntrup/actuel            exemples/sntrup-kem.toml
 doit_etre_propre etape4-sntrup/avx2              exemples/sntrup-kem.toml
 doit_etre_propre etape4-sntrup/scalaire          exemples/sntrup-kem.toml
 
+# hqc-kem 0.1.0-rc.0 (HQC, codes correcteurs) : le décodeur Reed-Solomon traite un mot SECRET, mais ses
+# divisions ne portent que sur des indices ((i + k) % delta, ((i + 1)·j) % 255) ; la borne de rejet
+# 2^24 ÷ n est publique ; le reste est du hachage (vérifiés dans le code machine, voir
+# exemples/hqc-kem.toml). PCLMULQDQ est détecté À L'EXÉCUTION : les deux chemins sont dans le binaire.
+doit_etre_propre etape4-hqc/actuel               exemples/hqc-kem.toml
+
 # Versions de la pile de hachage, telles qu'elles ont été relues (4 décembre 2026). Voir pile_de_hachage.
 ANCIENNE="block-buffer-0.10.4 digest-0.10.7 keccak-0.1.6 sha3-0.10.9"
 pile_de_hachage  etape4-mlkem/historique/vuln    "$ANCIENNE hybrid-array-0.2.3"
 pile_de_hachage  etape4-mlkem/historique/fixed   "$ANCIENNE hybrid-array-0.2.3"
 pile_de_hachage  etape4-mlkem/actuel             "digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
+pile_de_hachage  etape4-hqc/actuel               "digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
 pile_de_hachage  etape4-mlkem/dev                "$ANCIENNE digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
 pile_de_hachage  etape4-fips203/historique/vuln  "$ANCIENNE"
 pile_de_hachage  etape4-fips203/historique/fixed "$ANCIENNE"

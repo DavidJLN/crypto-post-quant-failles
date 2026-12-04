@@ -169,10 +169,12 @@ rust-crypto/
 │   ├── actuel/               harness pour crypto-bigint 0.7.11 (Uint, BoxedUint, Montgomery)
 │   ├── historique/           témoin 0.5.5 (division 128 bits par appel à __umodti3)
 │   └── RESULTATS.md          ce qu'on a trouvé
-└── etape4-sntrup/         ← ÉTAPE 4 (suite) : sntrup-kem, Streamlined NTRU Prime (6 jeux)
-    ├── actuel/               harness + tests (vecteurs IETF) : x86 scalaire, ARM NEON
-    ├── avx2/                 même harness, AVX2 activé pour x86 (.cargo/config.toml)
-    └── scalaire/             même harness, fonctionnalité force-scalar (code scalaire sur ARM)
+├── etape4-sntrup/         ← ÉTAPE 4 (suite) : sntrup-kem, Streamlined NTRU Prime (6 jeux)
+│   ├── actuel/               harness + tests (vecteurs IETF) : x86 scalaire, ARM NEON
+│   ├── avx2/                 même harness, AVX2 activé pour x86 (.cargo/config.toml)
+│   └── scalaire/             même harness, fonctionnalité force-scalar (code scalaire sur ARM)
+└── etape4-hqc/            ← ÉTAPE 4 (suite) : hqc-kem, KEM à base de codes correcteurs (3 niveaux)
+    └── actuel/               harness + tests (9 vecteurs officiels de la référence HQC)
 ```
 
 ---
@@ -506,6 +508,37 @@ chemins de code. Pour la phase 2 (branchements), on note dès maintenant : la g�
 recommence tant que g n'est pas inversible (un nombre d'essais secret, mais indépendant de la clé
 finale), et `decode_single` branche sur m (public).
 
+### Étape 4 (suite) : `hqc-kem`, un KEM à base de codes correcteurs
+
+**But** : HQC (*Hamming Quasi-Cyclic*), choisi par le NIST en 2025 comme KEM de secours à ML-KEM
+(future norme FIPS 207). Il ne repose pas sur des réseaux euclidiens mais sur des **codes correcteurs**.
+Pour déchiffrer, il faut **décoder** un mot bruité qui dépend du secret (Reed-Muller puis
+Reed-Solomon). Un décodeur dont la durée dépend des erreurs est une fuite connue : plusieurs attaques
+temporelles contre HQC ont été publiées entre 2020 et 2022, dont *« Don't reject this »* (2022) sur le
+tirage par rejet.
+
+```bash
+(cd etape4-hqc/actuel && cargo test --release)   # 5 tests, dont 9 vecteurs officiels de la référence
+cd ct-scan
+bash scan-matrice.sh ../etape4-hqc/actuel exemples/hqc-kem.toml
+```
+
+Version publiée 0.1.0-rc.0 : son code est identique au dépôt git, seuls des tests diffèrent. Pas de
+variante cette fois : le chemin PCLMULQDQ (multiplication sans retenue sur x86) est détecté **à
+l'exécution**, donc les deux chemins sont déjà dans le même binaire.
+
+Résultat : 2 / 3 / 8 suspects (x86, O3 / Os / Oz), 2 / 3 / 10 (ARM), **0** avec 6 exceptions
+vérifiées. Le plus important : le décodeur Reed-Solomon, qui traite un mot **secret**, contient bien des
+divisions (`(i + k) % delta`, `((i + 1)·j) % 255`). Le code machine montre qu'elles ne portent que sur
+des **indices de boucle**. Sur ARM -Oz, par exemple, le diviseur est la constante 255 et le dividende un
+compteur que le compilateur augmente de i + 1 à chaque tour. La borne de rejet `2^24 ÷ n` est publique,
+et le reste est du hachage (la même pile qu'ml-kem 0.3.4, déjà relue et contrôlée par
+`pile_de_hachage`).
+
+**Bilan** : aucune division matérielle sur un secret dans hqc-kem 0.1.0-rc.0. Pour la phase 2 : le
+tirage par rejet (`if val < n_rej` sur des octets secrets) existe toujours, mais seulement dans keygen.
+Le chiffrement, où l'attaque de 2022 frappait, utilise une application modulaire sans rejet.
+
 ### Étape 5 : durcir l'outil
 
 **Premier chantier : les exceptions par numéro de ligne.** Jusqu'ici, une exception visait un
@@ -717,6 +750,13 @@ Analyse de `sntrup-kem` 0.1.0-rc.0 (6 jeux de paramètres, nombre de suspects, i
 | **sans exception** (x86 scalaire, x86 AVX2, ARM NEON, ARM scalaire) | 3 (`2^31 ÷ m`) | 3 | 8 (+ longueurs, ⌈q/3⌉) |
 | **avec les 4 exceptions vérifiées** | 0 | 0 | 0 |
 
+Analyse de `hqc-kem` 0.1.0-rc.0 (3 niveaux, nombre de suspects x86 / ARM) :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **sans exception** | 2 / 2 (indices du décodeur, `2^24 ÷ n`) | 3 / 3 (+ hachage) | 8 / 10 (+ syndromes, hachage) |
+| **avec les 6 exceptions vérifiées** | 0 | 0 | 0 |
+
 ---
 
 ## 7. Feuille de route
@@ -727,7 +767,7 @@ Analyse de `sntrup-kem` 0.1.0-rc.0 (6 jeux de paramètres, nombre de suspects, i
 | 1 | Voir une division dans l'assembleur | ✅ |
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
-| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD) (+ 4 témoins historiques en non-régression) ; reste `hqc-kem`, `frodo-kem` | 🔶 |
+| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD), `hqc-kem` ✅ (+ 4 témoins historiques en non-régression) ; reste `frodo-kem` | 🔶 |
 | 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |

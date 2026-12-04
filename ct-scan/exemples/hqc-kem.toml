@@ -1,0 +1,67 @@
+# Configuration ct-scan pour hqc-kem (RustCrypto/KEMs, HQC), version 0.1.0-rc.0.
+#
+# Périmètre :
+#   - hqc-kem : tout le schéma (multiplication de polynômes binaires, tirage des vecteurs de poids
+#     fixe, codes Reed-Muller et Reed-Solomon, FFT additive sur GF(2^8)) ;
+#   - ctutils, subtle : les comparaisons / sélections censées être en temps constant.
+# Hors périmètre : sha3 / shake (hachage et dérivation des aléas).
+perimetre = ["hqc-kem", "ctutils", "subtle"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main (4 décembre 2026, rustc 1.100.1).
+# Épinglées à la version par le chemin des fichiers (`hqc-kem-0.1.0-rc.0/`, `sha3-0.12.0/`…).
+#
+# Sans exception : 2 / 3 / 8 suspects (x86, O3 / Os / Oz), 2 / 3 / 10 (ARM).
+
+# --- 1. Décodeur Reed-Solomon : indices modulo delta ------------------------------------------------
+# reed_solomon.rs:168, compute_error_values : `let idx = (i + k) % p.delta;`. Le décodeur traite un mot
+# bruité SECRET (pendant decaps), mais la division ne porte que sur des indices de boucle.
+# Vérifié dans le code machine (x86 O3) : `leaq (%r15,%rcx), %rax` (i + k, rcx = k qui part de 1)
+# puis `divq %rbp` (rbp = delta), suivi de `cmpq $0x1c` : contrôle de bornes idx < 29 = MAX_DELTA.
+[[public]]
+source = "hqc-kem-0.1.0-rc.0/src/reed_solomon.rs"
+fonction = "compute_error_values"
+raison = "(i + k) % delta : indices de boucle et paramètre public (vérifié dans le code machine), pas le mot décodé"
+
+# --- 2. Syndromes Reed-Solomon : exposant modulo 255 (-Oz) -------------------------------------------
+# reed_solomon.rs:39, compute_syndromes : `let pow = ((i + 1) * j) % 255;` (exposant de alpha).
+# Vérifié dans le code machine (ARM -Oz) : `mov w23, #0xff` (diviseur 255) ; le dividende x22 part de
+# x25 = i + 1 et augmente de i + 1 à chaque tour (le compilateur évite la multiplication) : un compteur.
+# Sur x86 -Oz, le DWARF attribue l'instruction à core cmp.rs (fin de boucle), dans compute_syndromes.
+[[public]]
+source = "hqc-kem-0.1.0-rc.0/src/reed_solomon.rs"
+fonction = "compute_syndromes"
+raison = "((i + 1) · j) % 255 : exposant calculé à partir des indices de boucle (vérifié dans le code machine), pas le mot reçu"
+
+# --- 3. Tirage par rejet : borne 2^24 ÷ n ------------------------------------------------------------
+# sampling.rs:120, sample_fixed_wt_rej : `let n_rej = ((1u32 << 24) / n) * n;` (borne de rejet).
+# Vérifié (x86 O3) : `movl $0x1000000, %eax ; xorl %edx, %edx ; divl %ebp`, ebp = n (paramètre).
+# Dividende constant, n public. NB (phase 2) : le rejet lui-même (`if val < n_rej`) porte sur des
+# octets secrets ; il n'est utilisé que par keygen, le chiffrement utilise l'application modulaire.
+[[public]]
+source = "hqc-kem-0.1.0-rc.0/src/sampling.rs"
+fonction = "sample_fixed_wt_rej"
+raison = "2^24 ÷ n : dividende constant, n = paramètre public (vérifié dans le code machine)"
+
+# --- 4. Fonctions de hachage (graphe d'appels, -Os / -Oz) --------------------------------------------
+# G, H, I, J (SHA3-512 / SHA3-256) et le SeedExpander (SHAKE256) : la même pile qu'ml-kem 0.3.4
+# (sha3 0.12.0, shake 0.1.0, sur sponge-cursor 0.1.0 et keccak 0.2.2). Divisions : longueur de l'entrée
+# ou de la sortie ÷ RATE (136 ou 72) ou ÷ 8, jamais le contenu (voir exemples/ml-kem.toml).
+# Épinglées à la version de la crate appelée ; les versions de toute la pile sont contrôlées dans le
+# Cargo.lock par non-regression.sh (`pile_de_hachage`).
+[[public]]
+appelee = "sha3::"
+source = "sha3-0.12.0/"
+raison = "sha3 0.12.0 appelée par hqc-kem : longueur ÷ taille de bloc, jamais le contenu"
+
+[[public]]
+appelee = "shake::"
+source = "shake-0.1.0/"
+raison = "shake 0.1.0 appelée par hqc-kem : longueur ÷ RATE, jamais le contenu"
+
+# Variante : SeedExpander::get_bytes INLINE la lecture SHAKE (shake-0.1.0/src/lib.rs:168, sponge-cursor
+# lib.rs:210 : `buf.chunks_exact_mut(RATE)`, longueur du tampon de sortie ÷ 136). Le DWARF ne donne aux
+# fonctions inlinées que leur nom court : on reconnaît ce code à son FICHIER.
+[[public]]
+fonction = "SeedExpander"
+source = "shake-0.1.0/"
+raison = "lecture SHAKE inlinée dans SeedExpander : longueur du tampon de sortie ÷ 136, jamais le contenu"
