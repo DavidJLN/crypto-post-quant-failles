@@ -22,7 +22,7 @@
 #        0.5.0 : version actuelle                   -> rien ne doit être trouvé
 #
 #   5. fips205 (SLH-DSA, à base de hachage : pas d'arithmétique modulaire)
-#        0.5.0 : version actuelle                   -> rien ne doit être trouvé (sans exception)
+#        0.5.0 : version actuelle                   -> rien ne doit être trouvé (exceptions : sha2/sha3 appelées)
 #      slh-dsa (RustCrypto, même standard)
 #        0.2.0-rc.5 : version actuelle              -> rien ne doit être trouvé (exceptions : écriture de la signature)
 #
@@ -129,7 +129,11 @@ doit_etre_propre etape4-fips204/actuel           exemples/fips204.toml
 
 # fips205 (SLH-DSA, à base de hachage) : aucune division dans le code de la crate, à aucune version
 # (0.1.0 est vide ; ensuite seulement des / 2, % 2^h et des constantes). Pas de témoin historique :
-# on vérifie seulement que la version actuelle reste propre, SANS aucune exception.
+# on vérifie seulement que la version actuelle reste propre. Ses seules exceptions (depuis le graphe
+# d'appels) visent les fonctions de hachage APPELÉES (sha2, sha3 : longueur ÷ taille de bloc).
+#
+# Depuis le graphe d'appels (étape 5), chaque configuration excepte aussi les divisions des fonctions
+# de hachage appelées (`appelee = "sha3::"`…), qui étaient avant « hors périmètre ».
 doit_etre_propre etape4-fips205/actuel           exemples/fips205.toml
 
 # slh-dsa (RustCrypto) : les seules divisions sont « longueur ÷ taille de bloc » dans les write_to

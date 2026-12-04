@@ -16,6 +16,15 @@ perimetre = ["slh-dsa"]
 # zip sont les SEULS de slh-dsa (grep sur src/, hors tests) ; aucune instruction de division dans le
 # reste du code. Seulement à -Oz, plus 6 cas à O3 sur ARM (Zip::new).
 
+# Fonctions de hachage APPELÉES par slh-dsa (graphe d'appels, étape 5) : SHAKE256 (sha3), via
+# Update::update / chain et ExtendableOutput::finalize_xof_into. Divisions : hybrid-array lib.rs:337-339
+# et 360-362 (`buf.len() / U::USIZE`, découpage du tampon en blocs) et uint_macros.rs (div_ceil).
+# Seule la LONGUEUR est divisée par la taille de bloc (136) ; elle est fixée par le jeu de paramètres
+# (N, taille d'adresse) ou c'est celle du message (public).
+[[public]]
+appelee = "sha3::"
+raison = "SHAKE256 appelée par slh-dsa : longueur de l'entrée ou de la sortie ÷ taille de bloc (hybrid-array, core), jamais le contenu"
+
 [[public]]
 source = "core/src/"
 fonction = "write_to"

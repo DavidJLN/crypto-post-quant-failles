@@ -21,6 +21,28 @@ ml-kem algebra.rs:60 (rej_uniform, longueur du tampon SHAKE ÷ 3, tampon dériv�
 Revérifié sur master b26db85 (3 décembre 2026) : mêmes sites (rej_uniform passe en algebra.rs:66) ; les
 nouveaux chunks_exact (montgomery.rs, sample_poly_cbd algebra.rs:115) ne produisent aucune division."""
 
+# Fonctions de hachage APPELÉES par ml-kem (graphe d'appels, étape 5) : G = SHA3-512, H = SHA3-256,
+# J / PRF = SHAKE256, XOF = SHAKE128. Elles ne sont pas inlinées : avant le graphe d'appels, leurs
+# divisions étaient « hors périmètre ». Elles ne divisent que des LONGUEURS par la taille de bloc
+# (RATE = 136 ou 168 octets, 72 pour SHA3-512), jamais le contenu :
+#   - block-buffer 0.10 lib.rs:343, sealed.rs:23 : `data.len() / N::USIZE` (ml-kem 0.1.x) ;
+#   - sponge-cursor 0.1 lib.rs:210 : `buf.chunks_exact_mut(RATE)` ; vérifié dans le code machine
+#     (ARM -Oz, OUTLINED_FUNCTION_36 du cgu.3) : `mov w24, #136` puis `udiv x8, x21, x24`, où x21 est la
+#     longueur du tampon de sortie ;
+#   - core slice/iter.rs, uint_macros.rs (div_ceil) : ChunksExact / ChunksMut sur le tampon d'entrée.
+# Ces longueurs sont fixées par FIPS 203 (32, 64, 64·η octets, blocs de 168 pour sample_ntt), ou ce sont
+# celles de la clé publique (800 / 1184 / 1568). `appelee` ne regarde que les fonctions APPELÉES : une
+# division propre à ml-kem (même dans `sample_ntt::<…sha3::…>`) n'est pas couverte.
+
+[[public]]
+appelee = "sha3::"
+raison = "fonction de hachage SHA-3 appelée par ml-kem : seules des longueurs sont divisées par la taille de bloc (voir le commentaire)"
+
+# Depuis ml-kem 0.3, SHAKE vient de la crate `shake` (ShakeReader), et plus de `sha3`.
+[[public]]
+appelee = "shake::"
+raison = "SHAKE128/256 (crate shake) appelée par ml-kem : seule la longueur du tampon de sortie est divisée par RATE (vérifié dans le code machine ARM, voir le commentaire)"
+
 # Les deux exceptions suivantes ne servent que pour ml-kem master (../etape4-mlkem/dev, PR #421 :
 # arithmétique de Montgomery dans src/algebra/montgomery.rs). À -Oz seulement, x86 et ARM.
 # `Zip` calcule la longueur d'un itérateur de tranche : (fin − début) ÷ taille d'un élément.

@@ -25,7 +25,7 @@ Chaque résultat est classé ainsi :
 |---|---|
 | `SUSPECT` | à examiner : rien n'indique que les données soient publiques |
 | `public` | correspond à une exception documentée de la configuration |
-| `hors périmètre` | ne touche pas les crates étudiées |
+| `hors périmètre` | ne touche pas les crates étudiées, et n'est appelé par aucune fonction de ces crates |
 
 Code de sortie : `0` = aucun suspect, `1` = au moins un suspect, `2` = erreur.
 
@@ -74,6 +74,63 @@ Si le DWARF ne donne **pas** de numéro de ligne (par exemple pour une `OUTLINED
 une exception avec `lignes` ne s'applique pas : dans le doute, ct-scan garde le suspect. ct-scan
 refuse aussi `lignes` sans `source`, et une liste `lignes = []` vide.
 
+## Graphe d'appels : les fonctions qui ne sont pas inlinées
+
+Une fonction de `core` (ex. `ChunksExactMut<i16>::size`, qui divise une longueur) n'est pas toujours
+inlinée dans son appelant. Elle reste alors une fonction à part, et ni son nom ni son DWARF ne parlent
+de ml-kem. Avant, ct-scan la classait « hors périmètre », même quand `ml_kem::sample_poly_cbd` l'appelait.
+
+Maintenant, ct-scan lit aussi les **appels** (`call` / `jmp` sur x86, `bl` / `b` sur ARM) : la relocation
+de l'instruction nomme la fonction appelée, ou, pour un appel dans la même section, l'adresse écrite
+dans l'instruction. Pour une division hors périmètre, il remonte ce graphe **à l'envers** (jusqu'à
+8 appels) et s'arrête à la première fonction du périmètre trouvée sur chaque branche :
+
+```
+[SUSPECT] division entière (aarch64) — keccak-0.2.2/src/lib.rs
+    instruction : udiv x8, x21, x24
+    dans        : OUTLINED_FUNCTION_36
+    appelée par : J::<&[u8]>  @ ml-kem@b26db85/src/crypto.rs:43 → <ShakeReader<136> as XofReader>::read → … → OUTLINED_FUNCTION_36
+                : PRF::<2>  @ ml-kem@b26db85/src/crypto.rs:59 → <ShakeReader<136> as XofReader>::read → … → OUTLINED_FUNCTION_36
+```
+
+Chaque chemin est jugé **comme si** les fonctions appelées avaient été inlinées dans la fonction du
+périmètre. Les exceptions voient les noms de toutes les fonctions du chemin, et la pile d'inlining
+de l'appel dans cette fonction (fichier:ligne affiché après `@`). Une exception `source` + `lignes`
+peut donc viser la ligne de l'**appel**, comme pour un étage d'inlining. Si la fonction du périmètre
+fait l'appel à deux endroits, chaque endroit est jugé à part. Un seul chemin suspect suffit à rendre
+le résultat suspect, et les chemins exceptés sont marqués `[excepté]`.
+
+Deux précautions :
+
+- **Symboles locaux** : chaque `.o` a ses propres `OUTLINED_FUNCTION_n`, avec un code différent.
+  Dans le graphe, un symbole local est identifié par son nom **et** son objet.
+- **Fusion de fonctions** (LLVM *MergeFunctions*, surtout en `-Oz`) : deux fonctions au code identique
+  ne forment plus qu'une, qui garde un seul des deux noms. Le chemin peut alors passer par une fonction
+  au nom trompeur (cas vu : `<[u8] as CtAssign>::ct_assign` → `Chunks<Elem>::size`). Le chemin est
+  affiché en entier pour que l'humain juge.
+
+Pour excepter les divisions d'une crate **appelée** (typiquement : la fonction de hachage), le critère
+`appelee` ne regarde que les fonctions du chemin **autres que** la fonction du périmètre : celle qui
+divise, les intermédiaires, et ce qui est inliné au point d'appel.
+
+```toml
+[[public]]
+appelee = "sha3::"
+raison = "SHA-3 appelée par ml-kem : longueur ÷ taille de bloc, jamais le contenu"
+```
+
+Avec `fonction = "sha3::"`, on masquerait aussi une division **propre** à
+`fips203::sampling::sample_ntt::<…sha3::Shake128ReaderCore>`, dont le nom contient « sha3:: »
+(paramètre générique). `appelee` ne regarde jamais la fonction du périmètre, et une division sans
+chemin d'appels n'est jamais exceptée par ce critère.
+
+Attention : avec `debug = line-tables-only` (ce qu'utilise `scan-matrice.sh`), le DWARF ne donne aux
+fonctions **inlinées** que leur nom court (`absorb_block`, sans `sha3::`). Seuls les noms des
+**symboles** (fonctions non inlinées) sont complets. Si l'appel est fait par du code de sha3 inliné
+dans la fonction du périmètre, il faut reconnaître ce code à son fichier : `source = "sha3-0.10"`.
+
+`--sans-appels` rétablit l'ancien comportement (utile pour comparer).
+
 ## Commandes (depuis WSL)
 
 ```bash
@@ -97,7 +154,7 @@ bash scan-matrice.sh ../etape4-fips203/actuel exemples/fips203.toml
 # fips204 (périmètre fips204)
 bash scan-matrice.sh ../etape4-fips204/actuel exemples/fips204.toml
 
-# fips205 (périmètre fips205, aucune exception)
+# fips205 (périmètre fips205 ; exceptions : seulement sha2 / sha3 appelées)
 bash scan-matrice.sh ../etape4-fips205/actuel exemples/fips205.toml
 
 # slh-dsa (RustCrypto ; exceptions : écriture de la signature)
@@ -114,11 +171,11 @@ bash scan-matrice.sh ../etape4-cryptobigint/historique exemples/crypto-bigint.to
 # Écrire aussi un rapport SARIF par configuration (6 fichiers .sarif dans ~/rapports-sarif)
 SARIF=~/rapports-sarif bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
 
-# Tests de non-régression (16 harness) :
+# Tests de non-régression (17 harness, -Oz) :
 #   à trouver : ml-dsa rc.2 (algebra.rs:67), ml-kem 0.1.0 (compress.rs:34), fips203 0.1.1 (helpers.rs),
 #               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées),
 #               crypto-bigint 0.5.5 (mul_mod.rs:16 : call __umodti3 ; + shl.rs:86)
-#   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, fips203 0.1.2, fips203 0.5.0, fips204 0.5.0,
+#   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, ml-kem master b26db85, fips203 0.1.2, fips203 0.5.0, fips204 0.5.0,
 #               fips205 0.5.0, slh-dsa 0.2.0-rc.5, libcrux 0.0.12, crypto-bigint 0.7.11
 #   corrigée  : fips204 0.1.1 (plus rien dans high_low.rs / helpers.rs) ; d'autres suspects connus
 #               restent (`b % 5`, et sur ARM une division publique attribuée à une mauvaise ligne)
@@ -167,6 +224,7 @@ ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.c
 |---|---|
 | `src/main.rs` | arguments, boucle d'analyse, regroupement, affichage |
 | `src/objet.rs` | lecture des archives/objets, relocations (DWARF, et cibles des appels), pile d'inlining |
+| `src/graphe.rs` | graphe d'appels : chemins qui mènent du périmètre à une fonction (sans lecture de fichier) |
 | `src/regles.rs` | instructions considérées comme dangereuses, par architecture, et routines de division |
 | `src/noms.rs` | démanglage, décodage des constantes typenum, origine des fichiers source |
 | `src/config.rs` | lecture du fichier TOML (périmètre, exceptions) |
@@ -180,8 +238,12 @@ ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.c
   dans les exceptions.
 - Les exceptions s'appliquent par sous-chaîne : une exception trop large peut masquer un vrai problème.
 - Quand le compilateur garde une fonction générique de `core` séparée (ex. `Chunks::size`), la pile
-  d'inlining ne montre pas l'appelant : il faut retrouver les sites d'appel dans le code source
-  (`grep chunks`) et refaire cette vérification à chaque nouvelle version.
+  d'inlining ne montre pas l'appelant. Le graphe d'appels le retrouve (voir plus haut), mais seulement
+  pour les appels **directs**. Un appel par pointeur de fonction ou par `dyn Trait` (`call rax`,
+  `blr x8`) n'a pas de cible connue et n'est pas suivi.
+- Une exception large (`source = "core/src/slice/iter.rs"` sans `fonction` ni `lignes`) s'applique aussi
+  aux chemins d'appels. Elle peut donc couvrir des sites qu'on n'a jamais vérifiés. Relire les chemins
+  marqués `[excepté]` avec `--verbeux`.
 - Sur ARM en `opt-level=z`, le compilateur regroupe du code identique dans des `OUTLINED_FUNCTION_n` :
   le DWARF n'y donne que le fichier source, sans numéro de ligne. **Chaque `.o` numérote les siennes
   à partir de 0** : pour retrouver les appelants, il faut chercher dans le même objet.
@@ -223,7 +285,9 @@ ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.c
   l'appel, donc seulement dans les `.o` non liés (les `.rlib`), ce que lit ct-scan. Dans un binaire
   déjà lié, ce nom a disparu de l'instruction.
 - Pour une API à temps variable (`_vartime`), le danger n'est pas la division, c'est **qui l'appelle**.
-  Pour le vérifier, il faut construire le graphe d'appels :
+  ct-scan ne suit le graphe d'appels que pour les divisions **hors** périmètre. Une fonction `_vartime`
+  du périmètre, exceptée par `englobante`, n'est pas remontée jusqu'à ses appelants. Pour le vérifier à
+  la main :
   - lancer `llvm-objdump -dr` sur chaque `.o` : la relocation de chaque `call` / `bl` nomme la cible
     (sur x86, entre bibliothèques : `R_X86_64_GOTPCREL`) ;
   - passer les noms de section (mangling « v0 », `.text._RNv…`) dans `rustfilt`, car `--demangle`

@@ -7,3 +7,21 @@
 perimetre = ["fips205"]
 
 # Exceptions : ajoutées une par une, APRÈS vérification à la main dans le code source.
+#
+# Le code de fips205 lui-même n'a AUCUNE division (vérifié avec llvm-objdump, étape 4) : jusqu'à
+# l'étape 5, ce fichier n'avait aucune exception. Le graphe d'appels (étape 5) remonte maintenant
+# les divisions des fonctions de hachage APPELÉES par fips205 :
+#   - SHAKE256 (sha3) : t_l, shake256 → XofReader::read, Update::update ; block-buffer lib.rs:343
+#     et sealed.rs:23 (`data.len() / N::USIZE`), uint_macros.rs (div_ceil) ;
+#   - SHA-256 / SHA-512 et HMAC (sha2) : sha2_256, hmac_sha_256, hmac_sha_512, t_l → CoreWrapper ;
+#     core slice/iter.rs:1903 et 2059 (ChunksExact sur l'entrée).
+# Seule la LONGUEUR des entrées et des sorties est divisée par la taille de bloc (64, 128 ou 136) ;
+# ces longueurs dépendent du jeu de paramètres et du message (public), pas des secrets.
+
+[[public]]
+appelee = "sha3::"
+raison = "SHAKE256 appelée par fips205 : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
+
+[[public]]
+appelee = "sha2::"
+raison = "SHA-256 / SHA-512 (et HMAC) appelées par fips205 : longueur de l'entrée ÷ taille de bloc, jamais le contenu"

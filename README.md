@@ -510,6 +510,46 @@ Encore une fois, les 11 tests ont été écrits avant le code. L'un d'eux a mêm
 message ne donnait pas la ligne source. Les rapports du témoin ml-dsa ont été validés contre le
 schéma officiel d'OASIS. Détails dans [`ct-scan/README.md`](ct-scan/README.md#rapport-sarif).
 
+**Troisième chantier : le graphe d'appels.** En analysant ml-kem `master`, on avait trouvé un angle mort.
+Une fonction de `core` qui n'est **pas inlinée** (ex. `ChunksExactMut<i16>::size`, appelée par
+`sample_poly_cbd`) ne porte ni le nom ni le DWARF de ml-kem. ct-scan la classait donc « hors
+périmètre », même quand le code crypto l'appelait. On l'avait vérifiée à la main avec `llvm-objdump`.
+
+ct-scan lit maintenant les **appels** (`call` / `bl`, avec la relocation qui nomme la cible). Pour chaque
+division hors périmètre, il remonte le graphe à l'envers jusqu'à une fonction du périmètre, et affiche
+le chemin :
+
+```
+[SUSPECT] division entière (aarch64) — keccak-0.2.2/src/lib.rs
+    instruction : udiv x8, x21, x24
+    dans        : OUTLINED_FUNCTION_36
+    appelée par : J::<&[u8]>  @ ml-kem@b26db85/src/crypto.rs:43 → <ShakeReader<136> as XofReader>::read → … → OUTLINED_FUNCTION_36
+```
+
+Le chemin est jugé comme si tout avait été inliné dans la fonction du périmètre. Chaque point d'appel est
+jugé à part. Les 23 nouveaux tests unitaires ont été écrits avant le code (69 au total).
+
+Résultat sur les 17 harness : **environ 100 divisions jusque-là invisibles**, dans 14 harness. Toutes
+étaient dans des **fonctions de hachage** appelées : SHA-3 / SHAKE (`sha3`, `shake`, `keccak`,
+`block-buffer`, `sponge-cursor`), SHA-2 / HMAC (fips205), `libcrux-sha3`. Toutes divisent une
+**longueur** par la taille de bloc (`data.len() / RATE`), ou calculent un indice de mot dans l'état
+Keccak (`(2*i) / 5`). Le contenu haché n'est jamais divisé. Exemple vérifié dans le code machine
+(ARM `-Oz`) : `mov w24, #136` puis `udiv x8, x21, x24`, où `x21` est la longueur du tampon de sortie
+de SHAKE256.
+
+Pour les excepter sans risque, on a ajouté un critère `appelee`. Il ne regarde **que** les fonctions
+appelées, jamais la fonction du périmètre : `appelee = "sha3::"` ne masque donc pas une division propre à
+`fips203::sampling::sample_ntt::<…sha3::Shake128ReaderCore>`, dont le nom contient pourtant « sha3:: ».
+Après ces exceptions, les 17 harness donnent les mêmes résultats qu'avant, aux trois niveaux
+d'optimisation : les failles historiques sont trouvées, et les versions actuelles sont propres.
+
+Deux leçons :
+- **les symboles locaux** : chaque `.o` a ses propres `OUTLINED_FUNCTION_n`. Dans ml-kem `master`, il y
+  a quatre `OUTLINED_FUNCTION_36`, une seule divise. Sans distinguer l'objet, la division aurait été
+  attribuée à la NTT ;
+- **le critère `englobante` dans un chemin** vise la fonction du **périmètre**. Sinon, les `isqrt`
+  appelées par les fonctions `_vartime` de crypto-bigint redevenaient suspectes.
+
 ---
 
 ## 6. Résultats obtenus
@@ -620,7 +660,7 @@ disparu du code machine de la 0.7.11.
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅ (+ 4 témoins historiques en non-régression) | ✅ |
-| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅ ; reste slh-dsa `master`, plusieurs versions de rustc, et la propagation du périmètre aux fonctions non inlinées | 🔶 |
+| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 

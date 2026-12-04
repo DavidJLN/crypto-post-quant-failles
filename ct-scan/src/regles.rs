@@ -81,9 +81,37 @@ pub fn trouver_appel(arch: Architecture, mnemonique: &str, cible: &str) -> Optio
         .find(|r| r.arch == arch && r.mnemoniques.contains(&mnemonique))
 }
 
+/// Une instruction qui transfère l'exécution à une autre fonction (appel, ou saut terminal) ?
+/// Sert à construire le graphe d'appels. Mêmes mnémoniques que la règle des appels.
+pub fn est_appel(arch: Architecture, mnemonique: &str) -> bool {
+    REGLES_APPEL
+        .iter()
+        .any(|r| r.arch == arch && r.mnemoniques.contains(&mnemonique))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- Instructions d'appel (graphe d'appels) -----------------------------------------------
+
+    #[test]
+    fn appels_x86() {
+        assert!(est_appel(Architecture::X86_64, "call"));
+        // `jmp` vers une autre fonction = appel terminal (« tail call »).
+        assert!(est_appel(Architecture::X86_64, "jmp"));
+        assert!(!est_appel(Architecture::X86_64, "mov"));
+        assert!(!est_appel(Architecture::X86_64, "bl"));
+    }
+
+    #[test]
+    fn appels_arm() {
+        assert!(est_appel(Architecture::Aarch64, "bl"));
+        assert!(est_appel(Architecture::Aarch64, "b"));
+        // `adrp` charge une adresse (pointeur de fonction, constante…) : ce n'est pas un appel.
+        assert!(!est_appel(Architecture::Aarch64, "adrp"));
+        assert!(!est_appel(Architecture::Aarch64, "call"));
+    }
 
     #[test]
     fn division_materielle() {

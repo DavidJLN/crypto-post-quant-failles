@@ -34,6 +34,9 @@ pub struct Fonction {
     pub adresse: u64,
     /// Le code machine de la fonction.
     pub octets: Vec<u8>,
+    /// Symbole LOCAL : visible seulement dans ce fichier objet. Deux .o peuvent chacun avoir leur
+    /// propre `OUTLINED_FUNCTION_11` : dans le graphe d'appels, ce ne sont pas la même fonction.
+    pub locale: bool,
 }
 
 /// Un étage de la "pile d'inlining" d'une instruction.
@@ -137,6 +140,7 @@ fn charger_objet(nom: String, octets: &[u8]) -> Result<ObjetCharge> {
             nom_brut: symbole.name().unwrap_or("?").to_string(),
             adresse: base + debut as u64,
             octets: code.to_vec(),
+            locale: symbole.is_local(),
         });
     }
 
@@ -226,9 +230,36 @@ fn section_relogee(
     Ok(octets)
 }
 
+/// L'adresse écrite en clair dans les opérandes d'un appel, telle que Capstone l'affiche
+/// (x86 : « 0x1a2b », ARM : « #0x1a2b »). Un appel VERS LA MÊME SECTION n'a pas de relocation :
+/// l'adresse est déjà dans l'instruction. Renvoie `None` pour un appel indirect (« rax », « x8 »…).
+pub fn adresse_immediate(operandes: &str) -> Option<u64> {
+    let texte = operandes.trim();
+    let texte = texte.strip_prefix('#').unwrap_or(texte);
+    let hexa = texte.strip_prefix("0x")?;
+    u64::from_str_radix(hexa, 16).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adresse_immediate_x86_et_arm() {
+        assert_eq!(adresse_immediate("0x1a2b"), Some(0x1a2b));
+        assert_eq!(adresse_immediate("#0x40"), Some(0x40));
+        assert_eq!(adresse_immediate(" 0x10 "), Some(0x10));
+    }
+
+    /// Appels indirects (par registre ou par la mémoire) : l'adresse n'est pas connue.
+    #[test]
+    fn adresse_immediate_absente() {
+        assert_eq!(adresse_immediate("rax"), None);
+        assert_eq!(adresse_immediate("x8"), None);
+        assert_eq!(adresse_immediate("qword ptr [rip + 0x10]"), None);
+        assert_eq!(adresse_immediate(""), None);
+        assert_eq!(adresse_immediate("0xzz"), None);
+    }
 
     fn relocs() -> BTreeMap<u64, String> {
         // x86 : `call` = E8 + 4 octets d'adresse : la relocation est 1 octet APRÈS le début.

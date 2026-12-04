@@ -10,6 +10,21 @@ perimetre = ["libcrux-ml-kem", "libcrux-ml-dsa", "libcrux-intrinsics", "libcrux-
 # Exceptions : ajoutées une par une, APRÈS vérification dans le code source ET dans le code machine.
 # Vérifié sur libcrux-ml-kem / libcrux-ml-dsa 0.0.12, rustc 1.100.1. Aucune n'apparaît à O3 sauf `xy`.
 
+# ------------------------------------------------------------------ SHA-3 (appelée)
+
+# libcrux-sha3 n'est pas inlinée partout : le graphe d'appels (étape 5) remonte ses divisions depuis
+# ML-KEM (G, H, PRF, PRFxN, encaps / decaps) et ML-DSA (instanciations portable / AVX2 / NEON).
+# Lignes lues dans le source de libcrux-sha3 0.0.12 :
+#   - generic_keccak/portable.rs:77-78, 89-90 : `input_len / RATE`, `input_len % RATE`, `output_len / RATE` ;
+#   - generic_keccak/xof.rs:235, 403 : `input_to_consume / RATE`, `remaining / RATE` ;
+#   - generic_keccak/simd128.rs:18, 26 : `data_len / RATE`, `outlen / RATE` ;
+#   - simd/portable.rs:136 : `octets / 5`, `octets % 5` (indice d'un mot de l'état Keccak, tiré d'une longueur) ;
+#   - simd/arm64.rs:53-55 : `(2 * i) / 5`, `(2 * i) % 5` (i = compteur de boucle).
+# Toutes portent sur des LONGUEURS ou des positions dans l'état, jamais sur les octets hachés.
+[[public]]
+appelee = "libcrux_sha3::"
+raison = "libcrux-sha3 appelée par libcrux-ml-kem / ml-dsa : longueur ÷ RATE, ou indice de mot de l'état Keccak (÷ 5), jamais le contenu"
+
 # ------------------------------------------------------------------ ML-KEM
 
 [[public]]

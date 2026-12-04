@@ -30,6 +30,9 @@ pub struct Resultat {
     pub pile: Vec<String>,
     /// Identifiant stable du résultat, d'une analyse à l'autre.
     pub empreinte: String,
+    /// Division dans une fonction hors périmètre : chemins d'appels depuis le périmètre,
+    /// déjà mis en forme (« P  @ fichier:ligne → H → F »). Vide sinon.
+    pub appels: Vec<String>,
 }
 
 /// Construit le rapport SARIF complet.
@@ -108,6 +111,9 @@ fn resultat(r: &Resultat, index_regle: usize) -> Value {
     if r.pile.len() > 1 {
         message.push_str(&format!(" Inlining : {}.", r.pile.join(" ← ")));
     }
+    if !r.appels.is_empty() {
+        message.push_str(&format!(" Appelée depuis : {}.", r.appels.join(" ; ")));
+    }
     if let Some(raison) = &r.raison_publique {
         message.push_str(&format!(" Exception : {raison}"));
     } else {
@@ -161,6 +167,7 @@ mod tests {
             instructions: vec!["div ecx".into()],
             pile: vec!["decompose  @ ml-dsa-0.1.0-rc.2/src/algebra.rs:67".into()],
             empreinte: "x86_64|ml-dsa-0.1.0-rc.2/src/algebra.rs:67|division entière|decompose".into(),
+            appels: vec![],
         }
     }
 
@@ -272,6 +279,21 @@ mod tests {
         for attendu in ["x86_64", "div ecx", "decompose::<523776>", "algebra.rs:67"] {
             assert!(texte.contains(attendu), "« {attendu} » absent de : {texte}");
         }
+    }
+
+    /// Division dans une fonction hors périmètre, atteinte par un appel depuis le périmètre :
+    /// le message donne le chemin d'appels (sinon, on ne comprend pas pourquoi c'est signalé).
+    #[test]
+    fn message_avec_chemin_d_appels() {
+        let r = Resultat {
+            appels: vec!["sample_poly_cbd  @ ml-kem-0.3.4/src/pke.rs:40 → ChunksExactMut<i16>::size".into()],
+            ..suspect()
+        };
+        let texte = un_resultat(r)["message"]["text"].as_str().unwrap().to_string();
+        assert!(texte.contains("Appelée depuis : sample_poly_cbd"), "{texte}");
+        // Sans chemin d'appels, pas de mention.
+        let sans = un_resultat(suspect())["message"]["text"].as_str().unwrap().to_string();
+        assert!(!sans.contains("Appelée depuis"), "{sans}");
     }
 
     /// L'empreinte permet à GitHub de reconnaître le même résultat d'une analyse à l'autre.

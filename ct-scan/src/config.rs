@@ -19,6 +19,9 @@
 //! raison = "(Q-1)/(2*gamma2) : constantes publiques"
 //! ```
 //!
+//! `appelee` cherche seulement dans les fonctions APPELÉES depuis le périmètre (graphe d'appels),
+//! jamais dans la fonction du périmètre : `appelee = "sha3::"` = divisions du code de SHA-3 appelé.
+//!
 //! `fonction` cherche dans TOUTE la pile d'inlining ; `englobante` seulement dans la fonction qui
 //! contient l'instruction dans le binaire (utile pour « les fonctions `_vartime` » : si une
 //! fonction en temps constant en inlinait une, `fonction` la masquerait, pas `englobante`).
@@ -52,6 +55,11 @@ pub struct Exception {
     /// Sous-chaîne recherchée SEULEMENT dans le nom de la fonction qui contient l'instruction
     /// dans le binaire (pas dans les fonctions inlinées dedans). Plus strict que `fonction`.
     pub englobante: Option<String>,
+    /// Sous-chaîne recherchée SEULEMENT dans les fonctions APPELÉES depuis le périmètre (graphe
+    /// d'appels) : la fonction qui divise, les intermédiaires, ce qui est inliné au point d'appel.
+    /// Jamais dans la fonction du périmètre elle-même : une division propre au périmètre n'est
+    /// pas concernée. Ex. `appelee = "sha3::"` : divisions du code de SHA-3 appelé par la crate.
+    pub appelee: Option<String>,
     /// Sous-chaîne recherchée dans le chemin du fichier source.
     pub source: Option<String>,
     /// Numéros de ligne acceptés dans ce fichier. Absent = tout le fichier. Exige `source`.
@@ -90,7 +98,18 @@ impl Exception {
     /// L'exception s'applique-t-elle à UN lieu ?
     /// `fonctions` : la fonction qui contient l'instruction (EN PREMIER) + celles inlinées dedans.
     /// `source`, `ligne` : fichier et ligne d'un étage de la pile d'inlining.
+    /// (Raccourci sans chemin d'appels, utilisé par les tests.)
+    #[cfg(test)]
     pub fn correspond(&self, fonctions: &[String], source: Option<&str>, ligne: Option<u32>) -> bool {
+        self.verifier(fonctions, &[], source, ligne)
+    }
+
+    /// Tous les critères, y compris `appelee` (qui ne regarde que `appelees`).
+    fn verifier(&self, fonctions: &[String], appelees: &[String], source: Option<&str>, ligne: Option<u32>) -> bool {
+        let ok_appelee = match &self.appelee {
+            Some(motif) => appelees.iter().any(|f| f.contains(motif.as_str())),
+            None => true,
+        };
         let ok_fonction = match &self.fonction {
             Some(motif) => fonctions.iter().any(|f| f.contains(motif.as_str())),
             None => true,
@@ -110,19 +129,33 @@ impl Exception {
             None => true,
         };
         // Une exception sans aucun critère ne doit rien filtrer (sinon elle filtrerait TOUT).
-        let a_un_critere = self.fonction.is_some() || self.englobante.is_some() || self.source.is_some();
-        a_un_critere && ok_fonction && ok_englobante && ok_source && ok_ligne
+        let a_un_critere =
+            self.fonction.is_some() || self.englobante.is_some() || self.appelee.is_some() || self.source.is_some();
+        a_un_critere && ok_appelee && ok_fonction && ok_englobante && ok_source && ok_ligne
     }
 
     /// L'exception s'applique-t-elle à une instruction dont voici la pile d'inlining ?
     /// `pile` : (fichier, ligne) de chaque étage, du plus profond au plus externe.
     /// Il suffit qu'UN étage corresponde ; le fichier et la ligne viennent du même étage.
+    /// (Raccourci sans chemin d'appels, utilisé par les tests.)
+    #[cfg(test)]
     pub fn correspond_pile(&self, fonctions: &[String], pile: &[(Option<&str>, Option<u32>)]) -> bool {
+        self.correspond_appel(fonctions, &[], pile)
+    }
+
+    /// Comme `correspond_pile`, pour une division atteinte par un chemin d'appels.
+    /// `appelees` : les fonctions du chemin autres que la fonction du périmètre (vide = pas de chemin).
+    pub fn correspond_appel(
+        &self,
+        fonctions: &[String],
+        appelees: &[String],
+        pile: &[(Option<&str>, Option<u32>)],
+    ) -> bool {
         if pile.is_empty() {
             // Pas de DWARF : seuls les critères sans fichier peuvent s'appliquer.
-            return self.correspond(fonctions, None, None);
+            return self.verifier(fonctions, appelees, None, None);
         }
-        pile.iter().any(|&(source, ligne)| self.correspond(fonctions, source, ligne))
+        pile.iter().any(|&(source, ligne)| self.verifier(fonctions, appelees, source, ligne))
     }
 }
 
@@ -262,6 +295,50 @@ mod tests {
         assert!(par_nom.public[0].correspond_pile(&fonctions(), &[]));
         let par_ligne = lire("[[public]]\nsource = \"ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
         assert!(!par_ligne.public[0].correspond_pile(&fonctions(), &[]));
+    }
+
+    // --- `appelee` : seulement les fonctions APPELÉES depuis le périmètre ----------------------
+
+    const SAMPLE_NTT: &str = "fips203::sampling::sample_ntt::<digest::XofReaderCoreWrapper<sha3::Shake128ReaderCore>>";
+
+    #[test]
+    fn appelee_lecture() {
+        let c = lire("[[public]]\nappelee = \"sha3::\"\nraison = \"test\"\n");
+        assert_eq!(c.public[0].appelee.as_deref(), Some("sha3::"));
+    }
+
+    /// Division dans le code de SHA-3, atteinte par un appel depuis sample_ntt : exceptée.
+    #[test]
+    fn appelee_correspond_au_chemin() {
+        let c = lire("[[public]]\nappelee = \"sha3::\"\nraison = \"test\"\n");
+        let fonctions = pile_de(&[SAMPLE_NTT, "<ChunksExact<u8>>::size"]);
+        let appelees = pile_de(&["<ChunksExact<u8>>::size", "<sha3::Shake128ReaderCore as XofReaderCore>::read_block"]);
+        assert!(c.public[0].correspond_appel(&fonctions, &appelees, &[]));
+    }
+
+    /// Le piège : le nom de la fonction du PÉRIMÈTRE contient « sha3:: » (paramètre générique).
+    /// Une division propre à sample_ntt (pas de chemin d'appels) ne doit PAS être exceptée.
+    #[test]
+    fn appelee_ignore_la_fonction_du_perimetre() {
+        let c = lire("[[public]]\nappelee = \"sha3::\"\nraison = \"test\"\n");
+        let fonctions = pile_de(&[SAMPLE_NTT]);
+        assert!(!c.public[0].correspond_appel(&fonctions, &[], &[]));
+        assert!(!c.public[0].correspond_pile(&fonctions, &[]));
+        // Et un chemin qui ne passe par aucune fonction de sha3 non plus.
+        let appelees = pile_de(&["<ChunksExact<u8>>::size"]);
+        assert!(!c.public[0].correspond_appel(&fonctions, &appelees, &[]));
+    }
+
+    /// `appelee` se combine avec les autres critères.
+    #[test]
+    fn appelee_et_source() {
+        let c = lire("[[public]]\nappelee = \"sha3::\"\nsource = \"block-buffer-\"\nraison = \"test\"\n");
+        let fonctions = pile_de(&["P"]);
+        let appelees = pile_de(&["<sha3::Sha3_256 as Update>::update"]);
+        let bb = [(Some("/r/block-buffer-0.10.4/src/lib.rs"), Some(343))];
+        let autre = [(Some("/r/core/src/slice/iter.rs"), Some(1903))];
+        assert!(c.public[0].correspond_appel(&fonctions, &appelees, &bb));
+        assert!(!c.public[0].correspond_appel(&fonctions, &appelees, &autre));
     }
 
     // --- `englobante` : seulement la fonction qui CONTIENT l'instruction ----------------------

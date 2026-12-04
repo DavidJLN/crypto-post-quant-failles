@@ -23,6 +23,35 @@ source = "block-buffer-"
 fonction = "to_blocks_mut"
 raison = "Lecture SHAKE128 dans sample_ntt : longueur du tampon de sortie (3 octets) ÷ 168. Longueur constante ; en plus, la matrice A dérive de rho qui est public"
 
+# Les mêmes calculs, quand SHA-3 n'est PAS inliné : la division est dans une fonction de sha3 / core
+# appelée par fips203 (graphe d'appels, étape 5). Portes d'entrée vues à -Oz : h, shake256_wiped,
+# sha3_512_wiped, xof → ChunksExact::zip / ChunksMut::zip (iter.rs:1903, uint_macros.rs div_ceil),
+# sample_ntt → XofReader::read. Seule la longueur est divisée (÷ 72, 136 ou 168).
+# `appelee` ne regarde que les fonctions APPELÉES : une division propre à
+# `fips203::sampling::sample_ntt::<…sha3::…>` (dont le NOM contient « sha3:: ») n'est pas couverte.
+[[public]]
+appelee = "sha3::"
+raison = "fonction de hachage SHA-3 / SHAKE appelée par fips203 : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
+
+# Variante : l'appel est fait par du code de sha3 INLINÉ dans fips203 (shake256_wiped, sha3_512_wiped :
+# sha3-0.10.9/src/state.rs:45, `self.state.iter_mut().zip(block.chunks_exact(8))`). Le DWARF ne donne
+# aux fonctions inlinées que leur nom court (sans « sha3:: ») : on reconnaît ce code à son FICHIER.
+# Division : longueur du bloc (taille fixe, 72 ou 136) ÷ 8. Vérifié avec llvm-objdump (x86 -Oz).
+[[public]]
+source = "sha3-0.10"
+raison = "code de sha3 0.10 (inliné ou appelé) : découpage d'un bloc de taille fixe en mots de 8 octets, longueur ÷ 8"
+
+# aarch64 -Oz : le même appel passe par une rampe sans DWARF. fips203 0.5.0, objet cgu.2 :
+# OUTLINED_FUNCTION_2 = `add x2, x19, #0xc8` (fin de l'état Keccak, 25 × 8 octets) puis saut terminal
+# vers ChunksExact<u8>::zip::<IterMut<u64>>. Ses seuls appelants (même .o) : CoreWrapper<Sha3_256Core>
+# et CoreWrapper<Shake128Core>::update, sha3_512_wiped et shake256_wiped (closures). `englobante` vise la
+# rampe (la fonction du périmètre du chemin), `appelee` le zip octets × mots de 64 bits de l'absorption.
+[[public]]
+englobante = "OUTLINED_FUNCTION_"
+appelee = "ChunksExact<u8> as core::iter::traits::iterator::Iterator>::zip::<core::slice::iter::IterMut<u64>>"
+source = "core/src/slice/iter.rs"
+raison = "aarch64 : rampe OUTLINED vers l'absorption SHA-3 (bloc.chunks_exact(8) zippé avec l'état) : longueur du bloc ÷ 8 (vérifié avec llvm-objdump)"
+
 # --- Témoin historique 0.1.2 : divisions ajoutées par le compilateur à -Oz -----------------------
 # Les boucles `for i in 0..K { … &ek[384 * i..384 * (i + 1)] … }` : le compilateur calcule
 # « longueur de la tranche ÷ 384 » (vérifié avec llvm-objdump : `mov #384 ; udiv`). Seule la
