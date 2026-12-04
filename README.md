@@ -550,6 +550,30 @@ Deux leçons :
 - **le critère `englobante` dans un chemin** vise la fonction du **périmètre**. Sinon, les `isqrt`
   appelées par les fonctions `_vartime` de crypto-bigint redevenaient suspectes.
 
+**Quatrième chantier : des exceptions qui expirent.** Déclarer publiques les divisions des fonctions de
+hachage est un **choix de modèle de menace** : on fait confiance au code de `sha3` tel qu'on l'a relu.
+Une nouvelle version de `sha3` pourrait diviser autre chose qu'une longueur. On a donc **épinglé** chaque
+exception à une version : `source = "sha3-0.10.9/"` exige que le fichier de cette version précise
+apparaisse dans le chemin. Avec une autre version, les divisions réapparaissent, et il faut relire le
+nouveau code. Pour que le fichier de `sha3` soit visible même quand il n'est pas inliné, le contexte
+d'un chemin contient maintenant aussi les points d'appel des **fonctions intermédiaires**.
+
+Deux pièges sont apparus en chemin :
+- **une exception large en masque d'autres.** ct-scan applique la première exception qui correspond.
+  La nouvelle option `--bilan-exceptions` compte, pour chacune, les cas qu'elle couvre et ceux qu'elle
+  est **seule** à couvrir. Elle a montré que l'exception `source = "core/src/slice/iter.rs"` de ml-kem
+  couvrait aussi les chemins de hachage : les exceptions épinglées ne servaient à rien. On l'a découpée
+  par fonction (`byte_encode`, `rej_uniform`, `sample_poly_cbd`…) et par type de coefficient. Depuis,
+  l'exception `shake-0.1.0` couvre seule 88 cas sur 94, contre 0 avant ;
+- **les crates du dessous** (`keccak`, `block-buffer`, `sponge-cursor`…) apparaissent dans les mêmes
+  chemins que la crate appelée : changer l'une d'elles seule ne ferait rien réapparaître. Plutôt que
+  d'épingler chacune, `non-regression.sh` compare les versions de toute la pile de hachage dans le
+  `Cargo.lock` de chaque harness à la liste relue. Si l'une change, la non-régression échoue et affiche la
+  différence (`< sponge-cursor-0.1.0 > sponge-cursor-0.1.1`).
+
+Les 3 nouveaux tests ont été écrits avant le code (72 au total). Les 17 harness donnent toujours les
+mêmes résultats, et les 13 contrôles de pile de hachage passent.
+
 ---
 
 ## 6. Résultats obtenus
@@ -660,7 +684,7 @@ disparu du code machine de la 0.7.11.
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅ (+ 4 témoins historiques en non-régression) | ✅ |
-| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
+| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 
@@ -673,6 +697,27 @@ disparu du code machine de la 0.7.11.
 **Bonne pratique en cas de découverte** : une faille trouvée dans une bibliothèque se signale
 **en privé** aux mainteneurs (via l'onglet *Security* du dépôt GitHub), jamais dans une issue
 publique, pour leur laisser le temps de corriger.
+
+**Règles propres à RustCrypto** ([AGENTS.md](https://raw.githubusercontent.com/RustCrypto/meta/master/AGENTS.md),
+écrites parce que les mainteneurs reçoivent beaucoup de signalements en double ou inutiles, souvent
+produits par des IA). En résumé :
+- **chercher d'abord si c'est connu** : issues et PR ouvertes et fermées, avis de sécurité publiés,
+  commits récents, `TODO` / `FIXME` et commentaires du code. Vérifier si la branche par défaut corrige
+  déjà le problème. Ne pas en trouver ne prouve rien : les avis privés ne sont pas visibles. Dire
+  jusqu'où on a cherché ;
+- **un seul signalement par cause**, jamais de signalement spéculatif ;
+- **le bon canal** : une vraie menace (dont une violation du temps constant sur un secret) en privé ; un
+  bug sans conséquence exploitable crédible en public. Dans le doute, public. L'effacement des secrets
+  (*zeroization*) n'est **jamais** signalé en privé ;
+- **pour le temps constant** : établir ce que la construction promet, quelles valeurs sont secrètes, et
+  comment elles arrivent jusqu'à l'instruction. Une fonction `_vartime` n'est pas en temps constant par
+  définition. Un travail en temps variable sur des données publiques n'est pas une fuite. Pour un
+  résultat qui dépend du compilateur : noter la cible, la version de rustc, les options et les preuves
+  (code machine), et utiliser l'outil du projet (`cargo checkct`) quand il existe. Distinguer une fuite
+  démontrée d'un simple soupçon. Une exploitation complète n'est pas exigée ;
+- **pour une contribution de code** : suivre les conventions du dépôt. N'ajouter aucun outil ni aucune
+  dépendance sans l'accord préalable des mainteneurs, et ne pas casser les versions de Rust, les cibles
+  ou les profils `no_std` pris en charge.
 
 ---
 
