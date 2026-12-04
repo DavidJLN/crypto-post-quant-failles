@@ -1,0 +1,27 @@
+# Harness pour analyser frodo-kem (RustCrypto/KEMs) : FrodoKEM et eFrodoKEM (norme ISO/IEC 18033-2,
+# amendement 2), les 12 variantes : 640 / 976 / 1344, matrice A générée par AES ou SHAKE, normale ou
+# éphémère.
+#
+# Version publiée 0.1.0 (crates.io). Le dépôt KEMs contient une 0.2.0 non publiée (même API ; passage
+# de `subtle` à `ctutils`, nouvelle API de décapsulation interne) : voir ../dev.
+#
+# Pourquoi FrodoKEM : le plus « conservateur » des KEM à réseaux (LWE sans structure : pas d'anneau,
+# pas de NTT). Arithmétique modulo q = 2^15 ou 2^16, une PUISSANCE DE 2 : les réductions sont de
+# simples masques. On s'attend donc à peu de divisions ; les points à surveiller sont l'échantillonnage
+# du bruit (table de la loi gaussienne discrète) et le décodage du message.
+
+[package]
+name = "harness-frodo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Fonctionnalités par défaut : les 12 variantes, serde, std. AES vient de la crate `aes` (RustCrypto),
+# pas d'OpenSSL.
+frodo-kem = "=0.1.0"
+# Générateur déterministe pour generate_keypair (qui demande un générateur aléatoire).
+chacha20 = { version = "0.10", features = ["rng"] }

@@ -1,0 +1,65 @@
+# Configuration ct-scan pour frodo-kem (RustCrypto/KEMs, FrodoKEM et eFrodoKEM) : version publiée
+# 0.1.0 (etape4-frodo/actuel) et 0.2.0 du dépôt, commit b26db85 (etape4-frodo/dev).
+#
+# Périmètre :
+#   - frodo-kem : tout le schéma (échantillonnage du bruit, multiplications de matrices, encodage et
+#     décodage du message, empaquetage) ;
+#   - subtle (0.1.0) et ctutils (0.2.0) : les comparaisons / sélections censées être en temps constant
+#     (rejet implicite).
+# Hors périmètre : aes, sha3 / shake (génération de la matrice publique A, hachage).
+perimetre = ["frodo-kem", "subtle", "ctutils"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main (4 décembre 2026, rustc 1.100.1).
+#
+# Sans exception : 0 / 0 / 8 suspects (x86, O3 / Os / Oz), 0 / 0 / 7 (ARM). Aucune division dans le
+# code de frodo-kem lui-même (q = 2^15 ou 2^16 : les réductions modulo q sont des masques) ; les 8
+# viennent de fonctions de bibliothèque que -Oz garde à part au lieu de les inliner, atteintes par le
+# graphe d'appels.
+
+# --- 1. Hachage : SHAKE (sha3 0.11.0 sur block-buffer 0.12.1) ---------------------------------------
+# Même pile que slh-dsa 0.2.0-rc.5 (voir exemples/slh-dsa.toml). Divisions : longueur de l'entrée ÷
+# RATE (hybrid-array lib.rs:337-339, 360-362), longueur de la sortie ÷ 8 (sha3 block_api.rs:91, 260 :
+# `out.chunks_mut(8)`), jamais le contenu. Versions de toute la pile (dont sha3 0.11.0) contrôlées dans
+# le Cargo.lock par non-regression.sh (`pile_de_hachage`).
+# Une seule exception suffit : TOUS les chemins passent par block-buffer 0.12.1 (même ceux qui divisent
+# dans sha3, appelés depuis block-buffer read.rs:140). Une 2e exception `source = "sha3-0.11.0/"` couvrait
+# 42 cas, mais jamais seule (--bilan-exceptions) : retirée.
+[[public]]
+appelee = "sha3::"
+source = "block-buffer-0.12.1/"
+raison = "SHAKE (sha3 0.11.0 sur block-buffer 0.12.1) : longueur ÷ RATE ou ÷ 8, jamais le contenu"
+
+# 0.2.0 (dev) : frodo-kem passe à la crate `shake` 0.1.0 (sur sponge-cursor 0.1.0 et keccak 0.2.2), la
+# pile d'ml-kem 0.3.4 et de hqc-kem (voir exemples/ml-kem.toml). sponge-cursor lib.rs:210 :
+# `buf.chunks_exact_mut(RATE)`, longueur du tampon ÷ 136 ou 168 ; absorption : longueur de l'entrée ÷ 8.
+[[public]]
+appelee = "shake::"
+source = "shake-0.1.0/"
+raison = "shake 0.1.0 appelée par frodo-kem (0.2.0) : longueur ÷ RATE ou ÷ 8, jamais le contenu"
+
+# --- 2. AES : génération de la matrice PUBLIQUE A (variantes -AES) -----------------------------------
+# models.rs:922, expand_a : chiffre sous la clé seedA (publique, dans la clé publique) des blocs qui ne
+# contiennent que les indices (i, j). Division : inout-0.2.6/src/inout_buf.rs:244, `self.len() /
+# N::USIZE` = nombre de blocs ÷ 30 (lots du chemin VAES-256, x86 seulement). Rien de secret.
+[[public]]
+appelee = "aes::"
+source = "inout-0.2.6/"
+raison = "AES de expand_a : nombre de blocs ÷ taille de lot ; clé (seedA) et blocs (indices) publics"
+
+# --- 3. Le générateur du HARNESS (ChaCha20) -----------------------------------------------------------
+# traits.rs:126 (keygen) appelle le générateur fourni par l'appelant : ici ChaCha20Rng du harness, dont
+# fill_bytes découpe le tampon en mots de 4 octets (Zip<ChunksExactMut<u8>, Iter<u32>> : longueur ÷ 4).
+# Même motif que l'exception n°4 de sntrup-kem.toml. Ce code n'appartient pas à frodo-kem.
+[[public]]
+appelee = "ChunksExactMut<u8>, &mut core::slice::iter::Iter<u32>>"
+source = "core/src/slice/iter.rs"
+raison = "remplissage du tampon d'aléa par le générateur du harness : longueur ÷ 4, jamais le contenu"
+
+# --- 4. Tables des noms d'algorithmes (Display / FromStr) --------------------------------------------
+# lib.rs:535 et 611 : `static ALGORITHMS: LazyLock<HashMap<Algorithm, String>>` (et l'inverse), remplies
+# une fois. La division (hashbrown capacity_to_buckets, raw.rs:156) porte sur la CAPACITÉ de la table
+# (12 algorithmes), jamais sur une clé.
+[[public]]
+source = "hashbrown-0.17.1/src/raw.rs"
+fonction = "fallible_with_capacity"
+raison = "capacité de la table des noms d'algorithmes (12 entrées), rien de secret"

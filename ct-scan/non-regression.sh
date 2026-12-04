@@ -195,6 +195,13 @@ doit_etre_propre etape4-sntrup/scalaire          exemples/sntrup-kem.toml
 # exemples/hqc-kem.toml). PCLMULQDQ est détecté À L'EXÉCUTION : les deux chemins sont dans le binaire.
 doit_etre_propre etape4-hqc/actuel               exemples/hqc-kem.toml
 
+# frodo-kem (FrodoKEM / eFrodoKEM, LWE sans structure, 12 variantes) : q = 2^15 ou 2^16, les réductions
+# sont des masques ; aucune division dans frodo-kem lui-même. En -Oz, des fonctions de bibliothèque
+# gardées à part (SHAKE, AES de la matrice publique A, générateur du harness, table des noms
+# d'algorithmes) : voir exemples/frodo-kem.toml. Version publiée 0.1.0 et dépôt (0.2.0, commit b26db85).
+doit_etre_propre etape4-frodo/actuel             exemples/frodo-kem.toml
+doit_etre_propre etape4-frodo/dev                exemples/frodo-kem.toml
+
 # Versions de la pile de hachage, telles qu'elles ont été relues (4 décembre 2026). Voir pile_de_hachage.
 ANCIENNE="block-buffer-0.10.4 digest-0.10.7 keccak-0.1.6 sha3-0.10.9"
 pile_de_hachage  etape4-mlkem/historique/vuln    "$ANCIENNE hybrid-array-0.2.3"
@@ -211,5 +218,7 @@ pile_de_hachage  etape4-fips204/actuel           "$ANCIENNE"
 pile_de_hachage  etape4-fips205/actuel           "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 sha3-0.11.0"
 pile_de_hachage  etape4-slhdsa/actuel            "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 sha3-0.11.0"
 pile_de_hachage  etape4-libcrux/actuel           "$ANCIENNE libcrux-sha3-0.0.12"
+pile_de_hachage  etape4-frodo/actuel             "block-buffer-0.12.1 digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.11.0"
+pile_de_hachage  etape4-frodo/dev                "block-buffer-0.12.1 digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
 
 exit $echec

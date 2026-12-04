@@ -1,0 +1,30 @@
+# Harness pour analyser frodo-kem en DÉVELOPPEMENT (branche master de RustCrypto/KEMs : version 0.2.0,
+# pas encore publiée).
+#
+# But : repérer une division sur un secret AVANT qu'elle ne sorte dans une version publiée. Par
+# rapport à 0.1.0 : passage de `subtle` à `ctutils` (sélections en temps constant), décapsulation
+# interne réécrite (decapsulate_inner), refus propre d'un sel de mauvaise taille, comparaison des
+# clés privées en temps constant (CtEq au lieu de PartialEq dérivé).
+#
+# Même API publique que frodo-kem 0.1.0 : on réutilise le harness ET les tests de ../actuel.
+
+[package]
+name = "harness-frodo-dev"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+# Même nom de bibliothèque que ../actuel : les tests partagés font `use harness_frodo::*`.
+name = "harness_frodo"
+path = "../actuel/harness.rs"
+
+[[test]]
+name = "harness"
+path = "../actuel/tests/harness.rs"
+
+[dependencies]
+# `rev` = un commit précis, jamais une branche (voir ../../etape4-mlkem/dev/Cargo.toml). Le workspace
+# KEMs ne « patche » que module-lattice, dont frodo-kem ne dépend pas : pas de [patch] ici.
+frodo-kem = { git = "https://github.com/RustCrypto/KEMs", rev = "b26db85a9b44e532a0167333ce34743b6886e22c" }
+chacha20 = { version = "0.10", features = ["rng"] }

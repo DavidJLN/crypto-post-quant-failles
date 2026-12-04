@@ -173,8 +173,11 @@ rust-crypto/
 │   ├── actuel/               harness + tests (vecteurs IETF) : x86 scalaire, ARM NEON
 │   ├── avx2/                 même harness, AVX2 activé pour x86 (.cargo/config.toml)
 │   └── scalaire/             même harness, fonctionnalité force-scalar (code scalaire sur ARM)
-└── etape4-hqc/            ← ÉTAPE 4 (suite) : hqc-kem, KEM à base de codes correcteurs (3 niveaux)
-    └── actuel/               harness + tests (9 vecteurs officiels de la référence HQC)
+├── etape4-hqc/            ← ÉTAPE 4 (suite) : hqc-kem, KEM à base de codes correcteurs (3 niveaux)
+│   └── actuel/               harness + tests (9 vecteurs officiels de la référence HQC)
+└── etape4-frodo/          ← ÉTAPE 4 (suite) : frodo-kem, FrodoKEM et eFrodoKEM (12 variantes)
+    ├── actuel/               harness + tests (12 vecteurs officiels), version publiée 0.1.0
+    └── dev/                  même harness et mêmes tests, dépôt KEMs (0.2.0, commit b26db85)
 ```
 
 ---
@@ -539,6 +542,48 @@ et le reste est du hachage (la même pile qu'ml-kem 0.3.4, déjà relue et contr
 tirage par rejet (`if val < n_rej` sur des octets secrets) existe toujours, mais seulement dans keygen.
 Le chiffrement, où l'attaque de 2022 frappait, utilise une application modulaire sans rejet.
 
+### Étape 4 (suite) : `frodo-kem`, le plus conservateur des KEM à réseaux
+
+**But** : FrodoKEM, normalisé par l'ISO (ISO/IEC 18033-2, amendement 2) et recommandé par plusieurs
+agences européennes (BSI, ANSSI) pour qui veut une marge de sécurité maximale. Il repose sur LWE **sans
+structure** : pas d'anneau de polynômes, pas de NTT, juste de grandes matrices. Son module q = 2^15 ou
+2^16 est une **puissance de 2**, donc les réductions modulo q sont de simples masques, sans division.
+On s'attend à ne rien trouver dans frodo-kem lui-même. Le test : l'outil ne doit pas crier au loup.
+
+```bash
+(cd etape4-frodo/actuel && cargo test --release)   # 6 tests, dont 12 vecteurs officiels (1 par variante)
+cd ct-scan
+bash scan-matrice.sh ../etape4-frodo/actuel exemples/frodo-kem.toml   # version publiée 0.1.0
+bash scan-matrice.sh ../etape4-frodo/dev    exemples/frodo-kem.toml   # dépôt : 0.2.0, commit b26db85
+```
+
+Les 12 variantes sont couvertes : 640 / 976 / 1344, matrice A générée par AES ou par SHAKE, FrodoKEM
+ou eFrodoKEM (éphémère, sans sel). La variante `dev` réutilise le harnais et les tests de `actuel`.
+
+Résultat : **0** suspect en O3 et en Os sur la 0.1.0. En -Oz, il y en a 8 (x86) et 7 (ARM), tous dans
+des fonctions de bibliothèque que -Oz ne recopie plus dans frodo-kem (il les appelle) :
+
+- SHAKE : longueurs ÷ taille de bloc ;
+- AES : nombre de blocs ÷ 30. Il ne sert qu'à générer la matrice **publique** A, à partir de la graine
+  publique et des indices (i, j) ;
+- le générateur ChaCha20 **du harnais** : longueur ÷ 4 ;
+- la `HashMap` des noms d'algorithmes : sa capacité.
+
+Avec 4 exceptions vérifiées (5 pour la 0.2.0, qui passe à la crate `shake` 0.1.0), il reste **0**
+suspect dans les 12 configurations. Le bilan des exceptions a d'ailleurs repéré une exception sha3 qui
+ne couvrait jamais rien seule : elle a été retirée.
+
+**Bilan** : aucune division sur un secret dans frodo-kem 0.1.0, ni dans la 0.2.0 en cours de
+développement. Pour la phase 2 :
+- l'échantillonneur du bruit parcourt **toute** la table CDF pour chaque coefficient (pas de sortie
+  anticipée) ;
+- le rejet implicite compare et sélectionne en temps constant (`ct_eq`, `ct_select`).
+
+Un point de robustesse, sans lien avec le temps constant : la 0.1.0 **panique** sur un sel de mauvaise
+taille (`assert_eq!`, comportement documenté). La 0.2.0 du dépôt renvoie une erreur. C'est déjà corrigé,
+donc rien à signaler (règles RustCrypto : pas de rapport en double). Le test `sel_de_mauvaise_taille`
+vérifie les deux comportements.
+
 ### Étape 5 : durcir l'outil
 
 **Premier chantier : les exceptions par numéro de ligne.** Jusqu'ici, une exception visait un
@@ -757,6 +802,14 @@ Analyse de `hqc-kem` 0.1.0-rc.0 (3 niveaux, nombre de suspects x86 / ARM) :
 | **sans exception** | 2 / 2 (indices du décodeur, `2^24 ÷ n`) | 3 / 3 (+ hachage) | 8 / 10 (+ syndromes, hachage) |
 | **avec les 6 exceptions vérifiées** | 0 | 0 | 0 |
 
+Analyse de `frodo-kem` (12 variantes, nombre de suspects x86 / ARM) :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **0.1.0 sans exception** | 0 / 0 | 0 / 0 | 8 / 7 (SHAKE, AES de A, générateur du harnais, table des noms) |
+| **0.2.0 (dépôt) sans exception** | 0 / 0 | 1 / 1 (SHAKE) | 8 / 9 |
+| **avec les exceptions vérifiées** | 0 | 0 | 0 |
+
 ---
 
 ## 7. Feuille de route
@@ -767,7 +820,7 @@ Analyse de `hqc-kem` 0.1.0-rc.0 (3 niveaux, nombre de suspects x86 / ARM) :
 | 1 | Voir une division dans l'assembleur | ✅ |
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
-| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD), `hqc-kem` ✅ (+ 4 témoins historiques en non-régression) ; reste `frodo-kem` | 🔶 |
+| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD), `hqc-kem` ✅, `frodo-kem` ✅ (0.1.0 + dépôt) (+ 4 témoins historiques en non-régression) | ✅ |
 | 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
