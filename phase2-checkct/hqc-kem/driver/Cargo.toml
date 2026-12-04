@@ -1,0 +1,37 @@
+# Driver cargo-checkct pour hqc-kem (aucun en amont).
+#
+# Copie de travail : `installer.sh` (dossier parent) la recopie dans <clone KEMs>/hqc-kem/checkct/driver,
+# où elle compile les fichiers sources internes de hqc-kem (liens symboliques).
+[package]
+name = "driver"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Les fichiers de hqc-kem testent ces fonctionnalités (#[cfg(feature = "...")]) : on les déclare
+# ici, et on active seulement le cœur `no_std` (kgen, ecap, dcap), comme `default-features = false`.
+[features]
+default = ["kgen", "ecap", "dcap"]
+kgen = []
+ecap = []
+dcap = []
+alloc = []
+std = []
+kem = []
+pkcs8 = []
+serde = []
+
+[dependencies]
+checkct_macros = { path = "../checkct_macros" }
+# Mêmes versions que hqc-kem (son Cargo.toml), sans fonctionnalités par défaut.
+ctutils = { version = "0.4.5", default-features = false }
+rand = { version = "0.10", default-features = false }
+sha3 = { version = "0.12", default-features = false }
+shake = { version = "0.1", default-features = false }
+subtle = { version = "2", default-features = false }
+thiserror = { version = "2", default-features = false }
+zeroize = { version = "1", features = ["derive"], default-features = false }
+# Pour rng.rs (généré par cargo-checkct) : PrivateRng / PublicRng implémentent ces trois versions.
+rand_core = "0.10"
+rand_core_09 = { package = "rand_core", version = "0.9" }
+rand_core_06 = { package = "rand_core", version = "0.6" }
