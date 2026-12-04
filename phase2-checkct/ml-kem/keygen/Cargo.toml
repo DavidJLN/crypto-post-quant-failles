@@ -1,0 +1,22 @@
+# Driver cargo-checkct : la GÉNÉRATION DE CLÉS d'ml-kem, absente de la CI de RustCrypto.
+#
+# Ce dossier est une copie de travail : `installer.sh` (dossier parent) le recopie dans
+# <clone KEMs>/ml-kem/checkct/keygen, où il compile les sources internes d'ml-kem (#[path]).
+[package]
+name = "keygen"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+checkct_macros = { path = "../checkct_macros" }
+# Mêmes versions et fonctionnalités que ml-kem (Cargo.toml du dépôt), puisqu'on compile ses fichiers.
+array = { version = "0.4.8", package = "hybrid-array", features = ["ctutils", "extra-sizes"] }
+module-lattice = { version = "0.2.4", features = ["ctutils"] }
+kem = "0.3"
+sha3 = { version = "0.12", default-features = false }
+shake = { version = "0.1", default-features = false }
+# PrivateRng et PublicRng (fichier généré rng.rs) implémentent les traits de ces trois versions.
+rand_core = "0.10"
+rand_core_09 = { package = "rand_core", version = "0.9" }
+rand_core_06 = { package = "rand_core", version = "0.6" }
