@@ -21,9 +21,12 @@ perimetre = ["libcrux-ml-kem", "libcrux-ml-dsa", "libcrux-intrinsics", "libcrux-
 #   - simd/portable.rs:136 : `octets / 5`, `octets % 5` (indice d'un mot de l'état Keccak, tiré d'une longueur) ;
 #   - simd/arm64.rs:53-55 : `(2 * i) / 5`, `(2 * i) % 5` (i = compteur de boucle).
 # Toutes portent sur des LONGUEURS ou des positions dans l'état, jamais sur les octets hachés.
+# Épinglée à la version (`source`) : avec une autre version de libcrux-sha3, les divisions
+# réapparaissent, et il faut relire le nouveau code avant de mettre à jour la version ici.
 [[public]]
 appelee = "libcrux_sha3::"
-raison = "libcrux-sha3 appelée par libcrux-ml-kem / ml-dsa : longueur ÷ RATE, ou indice de mot de l'état Keccak (÷ 5), jamais le contenu"
+source = "libcrux-sha3-0.0.12/"
+raison ="libcrux-sha3 appelée par libcrux-ml-kem / ml-dsa : longueur ÷ RATE, ou indice de mot de l'état Keccak (÷ 5), jamais le contenu"
 
 # ------------------------------------------------------------------ ML-KEM
 

@@ -50,6 +50,20 @@ struct Arguments {
     /// « hors périmètre », même si une fonction du périmètre l'appelle (comportement d'avant).
     #[arg(long)]
     sans_appels: bool,
+
+    /// Affiche, pour chaque exception, le nombre de cas qu'elle couvre, et combien elle est la
+    /// SEULE à couvrir. 0 cas = exception inutile ici ; 0 seule = redondante avec une autre.
+    #[arg(long)]
+    bilan_exceptions: bool,
+}
+
+/// Utilisation d'une exception pendant l'analyse.
+#[derive(Clone, Default)]
+struct Usage {
+    /// Cas (instruction × chemin × site d'appel) où l'exception correspond.
+    cas: usize,
+    /// Cas où elle est la seule à correspondre : sans elle, ils seraient suspects.
+    seule: usize,
 }
 
 /// Nombre maximal d'appels remontés depuis une fonction hors périmètre pour trouver le périmètre.
@@ -206,9 +220,10 @@ fn executer() -> Result<usize> {
     //    La pile fait partie de la clé : une même ligne de `core` (ex. div_ceil) peut être
     //    appelée dans des contextes différents, l'un public, l'autre peut-être pas.
     let mut constats: BTreeMap<(String, String, &'static str, Vec<String>), Constat> = BTreeMap::new();
+    let mut usages = vec![Usage::default(); config.public.len()];
     for occ in occurrences {
         let profondeur = if args.sans_appels { 0 } else { PROFONDEUR_APPELS };
-        let (statut, appels) = verdict(&occ, &graphe, profondeur, &config);
+        let (statut, appels) = verdict(&occ, &graphe, profondeur, &config, &mut usages);
         let a = occ.analyse;
         let cle = (occ.arch.to_string(), a.lieu.clone(), occ.regle.categorie, a.pile.clone());
         let entree = constats.entry(cle).or_insert_with(|| Constat {
@@ -270,6 +285,14 @@ fn executer() -> Result<usize> {
 
     if let Some(chemin) = &args.sarif {
         ecrire_sarif(chemin, args.sarif_categorie.as_deref(), &constats)?;
+    }
+
+    if args.bilan_exceptions {
+        println!("bilan des exceptions (cas couverts / dont seule à les couvrir) :");
+        for (i, (e, u)) in config.public.iter().zip(&usages).enumerate() {
+            println!("  n°{:<3} {:>5} / {:<5} {}", i + 1, u.cas, u.seule, tronquer(&e.resume(), 110));
+        }
+        println!();
     }
 
     let suspects = compte.get("SUSPECT").copied().unwrap_or(0);
@@ -382,15 +405,24 @@ fn site_d_appel(obj: &objet::ObjetCharge, adresse: u64) -> graphe::Site {
 
 /// L'exception qui s'applique (public), ou suspect.
 /// `appelees` : fonctions du chemin d'appels autres que celle du périmètre (vide sans chemin).
+/// La PREMIÈRE exception qui correspond donne le verdict ; toutes sont comptées dans `usages`.
 fn statut_selon_exceptions(
     config: &config::Config,
     noms_complets: &[String],
     appelees: &[String],
     lieux: &[(Option<String>, Option<u32>)],
+    usages: &mut [Usage],
 ) -> Statut {
     let lieux: Vec<(Option<&str>, Option<u32>)> = lieux.iter().map(|(f, l)| (f.as_deref(), *l)).collect();
-    match config.public.iter().find(|e| e.correspond_appel(noms_complets, appelees, &lieux)) {
-        Some(e) => Statut::Public(e.raison.clone()),
+    let trouvees = config.correspondances(noms_complets, appelees, &lieux);
+    for &i in &trouvees {
+        usages[i].cas += 1;
+        if trouvees.len() == 1 {
+            usages[i].seule += 1;
+        }
+    }
+    match trouvees.first() {
+        Some(&i) => Statut::Public(config.public[i].raison.clone()),
         None => Statut::Suspect,
     }
 }
@@ -407,10 +439,11 @@ fn verdict(
     graphe: &graphe::Graphe,
     profondeur: usize,
     config: &config::Config,
+    usages: &mut [Usage],
 ) -> (Statut, Vec<(String, Statut)>) {
     let a = &occ.analyse;
     if a.dans_perimetre {
-        return (statut_selon_exceptions(config, &a.noms_complets, &[], &a.lieux), Vec::new());
+        return (statut_selon_exceptions(config, &a.noms_complets, &[], &a.lieux, usages), Vec::new());
     }
     let chemins = if profondeur == 0 { Vec::new() } else { graphe.chemins(&occ.cle_fonction, profondeur) };
     if chemins.is_empty() {
@@ -429,17 +462,25 @@ fn verdict(
         let sites = graphe.sites(&chemin[0], &chemin[1]);
         let defaut = [graphe::Site::default()];
         let sites = if sites.is_empty() { &defaut[..] } else { sites };
-        for site in sites {
+        // Les étages des fonctions intermédiaires (comme si elles avaient été inlinées).
+        let intermediaires = graphe.sites_intermediaires(chemin);
+        for site_p in sites {
+            // Pile complète du point de vue des exceptions : intermédiaires d'abord (plus profonds),
+            // puis le site dans P (dont le dernier cadre est P lui-même).
+            let site = &graphe::Site {
+                fonctions: intermediaires.fonctions.iter().chain(&site_p.fonctions).cloned().collect(),
+                lieux: intermediaires.lieux.iter().chain(&site_p.lieux).cloned().collect(),
+            };
             let noms_complets = graphe::noms_du_contexte(&chemin_complet, &a.noms_complets, site);
             let appelees = graphe::appelees_du_contexte(&chemin_complet, &a.noms_complets, site);
             let mut lieux = a.lieux.clone();
             lieux.extend(site.lieux.iter().cloned());
-            let statut = statut_selon_exceptions(config, &noms_complets, &appelees, &lieux);
+            let statut = statut_selon_exceptions(config, &noms_complets, &appelees, &lieux, usages);
 
             // Affichage : P avec la ligne de l'appel dans P (étage le plus externe du site),
             // puis les fonctions appelées jusqu'à F.
             let nom_p = tronquer(&noms::nom_court(&noms::nom_complet(nom_de_cle(&chemin[0]))), 70);
-            let (fichier, ligne) = site.lieux.last().cloned().unwrap_or((None, None));
+            let (fichier, ligne) = site_p.lieux.last().cloned().unwrap_or((None, None));
             let mut texte = noms::etage(&nom_p, fichier.as_deref(), ligne);
             for s in &suite {
                 texte.push_str(" → ");

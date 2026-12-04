@@ -97,7 +97,33 @@ doit_etre_propre() {
   fi
 }
 
-doit_trouver     etape2-mldsa/vuln            exemples/ml-dsa.toml "ml-dsa-0.1.0-rc.2/src/algebra.rs:67"
+# pile_de_hachage <harness> "<crate-version> ..."
+#   Les exceptions « hachage » des configurations sont épinglées à la version de la crate de hachage
+#   APPELÉE (sha3, shake, sha2, libcrux-sha3). Celles du dessous (keccak, block-buffer, digest,
+#   sponge-cursor, hybrid-array…) apparaissent souvent dans les mêmes chemins : changer l'une d'elles
+#   ne ferait PAS réapparaître ses divisions. On contrôle donc ici, dans le Cargo.lock du harness, les
+#   versions de toute la pile. Si elles changent : relire le code des crates modifiées (leurs divisions
+#   portent-elles toujours sur des longueurs ?), puis mettre à jour l'exception et cette liste.
+CRATES_DE_HACHAGE="sha3 shake keccak sponge-cursor block-buffer digest sha2 hmac hybrid-array libcrux-sha3"
+pile_de_hachage() {
+  local harness=$1 attendu=$2 trouve
+  trouve=$(awk -v liste=" $CRATES_DE_HACHAGE " '
+      /^name = / {n=$3; gsub(/"/, "", n)}
+      /^version = / {v=$3; gsub(/"/, "", v); if (index(liste, " " n " ")) print n "-" v}' \
+    "$RACINE/$harness/Cargo.lock" | sort -u | tr '\n' ' ')
+  attendu=$(tr ' ' '\n' <<<"$attendu" | grep -v '^$' | sort -u | tr '\n' ' ')
+  if [ "$trouve" = "$attendu" ]; then
+    echo "OK     $harness : pile de hachage inchangée"
+  else
+    echo "ÉCHEC  $harness : la pile de hachage a changé, relire le code avant de mettre à jour les exceptions"
+    echo "       attendu : $attendu"
+    echo "       trouvé  : $trouve"
+    echo "       (diff)  : $(diff <(tr ' ' '\n' <<<"$attendu") <(tr ' ' '\n' <<<"$trouve") | grep '^[<>]' | tr '\n' ' ')"
+    echec=1
+  fi
+}
+
+doit_trouver     etape2-mldsa/vuln           exemples/ml-dsa.toml "ml-dsa-0.1.0-rc.2/src/algebra.rs:67"
 doit_etre_propre etape2-mldsa/fixed           exemples/ml-dsa.toml
 
 # Motif sans numéro de ligne : sur ARM, une partie de la division est déplacée par le compilateur
@@ -153,5 +179,21 @@ doit_etre_propre etape4-libcrux/actuel           exemples/libcrux.toml
 doit_trouver     etape4-cryptobigint/historique  exemples/crypto-bigint.toml "crypto-bigint-0.5.5/src/uint/mul_mod.rs:16" \
                  "crypto-bigint-0.5.5/src/uint/shl.rs:86"
 doit_etre_propre etape4-cryptobigint/actuel      exemples/crypto-bigint.toml
+
+# Versions de la pile de hachage, telles qu'elles ont été relues (4 décembre 2026). Voir pile_de_hachage.
+ANCIENNE="block-buffer-0.10.4 digest-0.10.7 keccak-0.1.6 sha3-0.10.9"
+pile_de_hachage  etape4-mlkem/historique/vuln    "$ANCIENNE hybrid-array-0.2.3"
+pile_de_hachage  etape4-mlkem/historique/fixed   "$ANCIENNE hybrid-array-0.2.3"
+pile_de_hachage  etape4-mlkem/actuel             "digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
+pile_de_hachage  etape4-mlkem/dev                "$ANCIENNE digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
+pile_de_hachage  etape4-fips203/historique/vuln  "$ANCIENNE"
+pile_de_hachage  etape4-fips203/historique/fixed "$ANCIENNE"
+pile_de_hachage  etape4-fips203/actuel           "$ANCIENNE"
+pile_de_hachage  etape4-fips204/historique/vuln  "$ANCIENNE"
+pile_de_hachage  etape4-fips204/historique/fixed "$ANCIENNE"
+pile_de_hachage  etape4-fips204/actuel           "$ANCIENNE"
+pile_de_hachage  etape4-fips205/actuel           "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 sha3-0.11.0"
+pile_de_hachage  etape4-slhdsa/actuel            "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 sha3-0.11.0"
+pile_de_hachage  etape4-libcrux/actuel           "$ANCIENNE libcrux-sha3-0.0.12"
 
 exit $echec

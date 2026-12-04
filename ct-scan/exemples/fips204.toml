@@ -13,18 +13,20 @@ perimetre = ["fips204"]
 # rej_ntt_poly → XofReader::read / read_block / update_blocks / finalize_xof_core / ChunksExact::zip.
 # Divisions : core slice/iter.rs:1903 et uint_macros.rs (div_ceil) sur la longueur du tampon, block-buffer
 # `data.len() / N`. Seule la longueur est divisée (÷ 136 ou 168) : elle est fixée par FIPS 204, ou c'est
-# celle du message (public). `appelee` ne regarde que les fonctions APPELÉES, pas sample_in_ball elle-même.
-[[public]]
-appelee = "sha3::"
-raison = "fonction de hachage SHA-3 / SHAKE appelée par fips204 : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
-
+# celle du message (public).
+#
 # Variante (-Os) : l'appel à Zip<ChunksExact<u8>, IterMut<u64>>::new est fait par du code de sha3 INLINÉ
 # dans fips204 : hashing.rs:34 (shake256_wiped) et 217 (rej_bounded_poly), `buffer.digest_blocks(…,
 # |blocks| core.update_blocks(blocks))` → absorption d'un bloc, `state.iter_mut().zip(block.chunks_exact(8))`.
-# Le DWARF ne donne aux fonctions inlinées que leur nom court : on reconnaît ce code à son FICHIER.
+# Le DWARF ne donne aux fonctions inlinées que leur nom court : on reconnaît ce code à son FICHIER. D'où
+# `source` seul, sans `appelee` : cette exception couvre le code de sha3, qu'il soit inliné ou appelé.
+#
+# Épinglée à la version de sha3 ; les versions de toute la pile de hachage (block-buffer, keccak, digest)
+# sont contrôlées dans les Cargo.lock par non-regression.sh (`pile_de_hachage`). Si une version change,
+# relire le nouveau code avant de mettre à jour la version ici et dans non-regression.sh.
 [[public]]
-source = "sha3-0.10"
-raison = "code de sha3 0.10 (inliné ou appelé) : découpage d'un bloc de taille fixe en mots de 8 octets, longueur ÷ 8"
+source = "sha3-0.10.9/"
+raison = "code de sha3 0.10.9 (inliné ou appelé) : longueur de l'entrée, de la sortie ou d'un bloc ÷ taille de bloc ou ÷ 8, jamais le contenu"
 
 [[public]]
 source = "fips204-"
@@ -81,13 +83,13 @@ seuls appelants = w1_encode::<4>, <6>, <8>. Le numéro peut changer avec une aut
 si cette exception ne s'applique plus, refaire la vérification"""
 
 [[public]]
-source = "block-buffer-"
+source = "block-buffer-0.10.4/"
 fonction = "split_blocks"
 raison = """Hachage SHAKE : data.len() ÷ taille de bloc (136 ou 168). Seule la LONGUEUR de l'entrée est divisée,
 jamais son contenu. Appelants : shake256_wiped (ξ‖k‖l, K‖rnd‖μ, ρ″‖n), rej_bounded_poly (ρ′‖r), g128_xof (ρ‖s‖r),
 h256_xof (pk, tr‖M′, μ‖w1) : longueurs fixées par le jeu de paramètres, ou longueur du message, publique"""
 
 [[public]]
-source = "block-buffer-"
+source = "block-buffer-0.10.4/"
 fonction = "to_blocks_mut"
 raison = "Lecture SHAKE128 dans rej_ntt_poly (ExpandA) : longueur du tampon de sortie ÷ 168. Longueur constante ; en plus, la matrice A dérive de rho qui est public"

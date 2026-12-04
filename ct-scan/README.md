@@ -95,7 +95,9 @@ dans l'instruction. Pour une division hors périmètre, il remonte ce graphe **�
 
 Chaque chemin est jugé **comme si** les fonctions appelées avaient été inlinées dans la fonction du
 périmètre. Les exceptions voient les noms de toutes les fonctions du chemin, et la pile d'inlining
-de l'appel dans cette fonction (fichier:ligne affiché après `@`). Une exception `source` + `lignes`
+de l'appel dans cette fonction (fichier:ligne affiché après `@`). Elles voient aussi les étages des
+fonctions **intermédiaires** : pour P → H → F, l'endroit où H appelle F, avec son fichier
+(ex. `sha3-0.10.9/src/lib.rs`). C'est ce que le DWARF aurait donné si H avait été inlinée. Une exception `source` + `lignes`
 peut donc viser la ligne de l'**appel**, comme pour un étage d'inlining. Si la fonction du périmètre
 fait l'appel à deux endroits, chaque endroit est jugé à part. Un seul chemin suspect suffit à rendre
 le résultat suspect, et les chemins exceptés sont marqués `[excepté]`.
@@ -130,6 +132,35 @@ fonctions **inlinées** que leur nom court (`absorb_block`, sans `sha3::`). Seul
 dans la fonction du périmètre, il faut reconnaître ce code à son fichier : `source = "sha3-0.10"`.
 
 `--sans-appels` rétablit l'ancien comportement (utile pour comparer).
+
+### Bilan des exceptions
+
+ct-scan applique la **première** exception qui correspond. Une exception large placée en tête peut donc
+couvrir en silence ce qu'une exception plus précise aurait dû justifier. `--bilan-exceptions` donne,
+pour chaque exception, le nombre de cas qu'elle couvre, et combien elle est la **seule** à couvrir :
+
+```
+bilan des exceptions (cas couverts / dont seule à les couvrir) :
+  n°1     418 / 166   source=core/src/slice/iter.rs
+  n°2      80 / 0     appelee=sha3:: source=sha3-0.10.9/
+```
+
+- `0 / 0` : l'exception ne sert à rien dans cette analyse (mais peut-être pour une autre version) ;
+- `N / 0` : tout ce qu'elle couvre est aussi couvert par une autre (redondante) ;
+- un grand nombre dans la 2e colonne pour une exception large : relire ce qu'elle couvre.
+
+Un « cas » est une instruction dans un contexte (un chemin d'appels et un point d'appel), pas un
+résultat regroupé du rapport.
+
+### Exceptions épinglées et versions de la pile de hachage
+
+Les exceptions « hachage » sont épinglées à la version de la crate appelée
+(`appelee = "sha3::"`, `source = "sha3-0.10.9/"`). Avec une autre version, elles ne s'appliquent
+plus et les divisions réapparaissent. Mais les crates du dessous (keccak, block-buffer, sponge-cursor…)
+apparaissent dans les **mêmes** chemins : changer l'une d'elles seule ne ferait rien réapparaître.
+`non-regression.sh` compare donc les versions de toute la pile de hachage dans le `Cargo.lock` de chaque
+harnais à une liste relue (`pile_de_hachage`). Si une version change, la non-régression échoue et
+affiche la différence, par exemple `< sponge-cursor-0.1.0 > sponge-cursor-0.1.1`.
 
 ## Commandes (depuis WSL)
 

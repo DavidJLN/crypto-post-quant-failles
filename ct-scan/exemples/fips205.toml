@@ -17,11 +17,23 @@ perimetre = ["fips205"]
 #     core slice/iter.rs:1903 et 2059 (ChunksExact sur l'entrée).
 # Seule la LONGUEUR des entrées et des sorties est divisée par la taille de bloc (64, 128 ou 136) ;
 # ces longueurs dépendent du jeu de paramètres et du message (public), pas des secrets.
+#
+# Épinglées à la version de la crate de hachage appelée (`source` = « crate-version/ »). block-buffer
+# 0.10.4 aussi : certains chemins de SHAKE256 ne passent que par ses fichiers. Les versions de toute la
+# pile (digest, keccak…) sont contrôlées dans les Cargo.lock par non-regression.sh (`pile_de_hachage`) :
+# si une version change, relire le nouveau code avant de mettre à jour la version ici.
 
 [[public]]
 appelee = "sha3::"
-raison = "SHAKE256 appelée par fips205 : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
+source = "sha3-0.10.9/"
+raison = "SHAKE256 (sha3 0.10.9) appelée par fips205 : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
+
+[[public]]
+appelee = "sha3::"
+source = "block-buffer-0.10.4/"
+raison = "block-buffer 0.10.4 sous sha3 (lib.rs:343, sealed.rs:23 : `data.len() / N::USIZE`), appelée par fips205"
 
 [[public]]
 appelee = "sha2::"
-raison = "SHA-256 / SHA-512 (et HMAC) appelées par fips205 : longueur de l'entrée ÷ taille de bloc, jamais le contenu"
+source = "sha2-0.10.9/"
+raison = "SHA-256 / SHA-512 (sha2 0.10.9) appelées par fips205 (et par son HMAC) : longueur de l'entrée ÷ taille de bloc, jamais le contenu"

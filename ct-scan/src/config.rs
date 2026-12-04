@@ -92,9 +92,41 @@ impl Config {
         }
         Ok(config)
     }
+
+    /// Les numéros (à partir de 0) de TOUTES les exceptions qui s'appliquent, dans l'ordre du fichier.
+    /// Le verdict n'utilise que la première ; les autres servent à mesurer l'utilité de chacune.
+    pub fn correspondances(
+        &self,
+        fonctions: &[String],
+        appelees: &[String],
+        pile: &[(Option<&str>, Option<u32>)],
+    ) -> Vec<usize> {
+        (0..self.public.len())
+            .filter(|&i| self.public[i].correspond_appel(fonctions, appelees, pile))
+            .collect()
+    }
 }
 
 impl Exception {
+    /// Les critères, sur une ligne : « appelee=sha3:: source=sha3-0.10.9/ lignes=[3, 4] ».
+    pub fn resume(&self) -> String {
+        let mut morceaux = Vec::new();
+        for (nom, valeur) in [
+            ("fonction", &self.fonction),
+            ("englobante", &self.englobante),
+            ("appelee", &self.appelee),
+            ("source", &self.source),
+        ] {
+            if let Some(v) = valeur {
+                morceaux.push(format!("{nom}={v}"));
+            }
+        }
+        if let Some(lignes) = &self.lignes {
+            morceaux.push(format!("lignes={lignes:?}"));
+        }
+        morceaux.join(" ")
+    }
+
     /// L'exception s'applique-t-elle à UN lieu ?
     /// `fonctions` : la fonction qui contient l'instruction (EN PREMIER) + celles inlinées dedans.
     /// `source`, `ligne` : fichier et ligne d'un étage de la pile d'inlining.
@@ -295,6 +327,29 @@ mod tests {
         assert!(par_nom.public[0].correspond_pile(&fonctions(), &[]));
         let par_ligne = lire("[[public]]\nsource = \"ml_dsa.rs\"\nlignes = [175]\nraison = \"test\"\n");
         assert!(!par_ligne.public[0].correspond_pile(&fonctions(), &[]));
+    }
+
+    // --- Toutes les exceptions qui correspondent (pour mesurer leur utilité) ------------------
+
+    /// Toutes les exceptions qui s'appliquent, dans l'ordre du fichier (pas seulement la première).
+    #[test]
+    fn correspondances_toutes() {
+        let c = lire(
+            "[[public]]\nsource = \"core/src/slice/iter.rs\"\nraison = \"large\"\n\
+             [[public]]\nsource = \"fips204-\"\nraison = \"autre fichier\"\n\
+             [[public]]\nappelee = \"sha3::\"\nsource = \"sha3-0.10.9/\"\nraison = \"étroite\"\n",
+        );
+        let appelees = pile_de(&["<sha3::Sha3_256 as Update>::update"]);
+        let pile = [(Some("/rustc/x/library/core/src/slice/iter.rs"), Some(1903)), (Some("/r/sha3-0.10.9/src/lib.rs"), Some(5))];
+        assert_eq!(c.correspondances(&fonctions(), &appelees, &pile), vec![0, 2]);
+        assert!(c.correspondances(&fonctions(), &[], &[(Some(RESULT_RS), Some(1))]).is_empty());
+    }
+
+    /// Un résumé lisible des critères d'une exception (pour le bilan d'utilisation).
+    #[test]
+    fn resume_des_criteres() {
+        let c = lire("[[public]]\nappelee = \"sha3::\"\nsource = \"sha3-0.10.9/\"\nlignes = [3, 4]\nraison = \"r\"\n");
+        assert_eq!(c.public[0].resume(), "appelee=sha3:: source=sha3-0.10.9/ lignes=[3, 4]");
     }
 
     // --- `appelee` : seulement les fonctions APPELÉES depuis le périmètre ----------------------

@@ -72,6 +72,24 @@ impl Graphe {
             .map_or(&[], |sites| sites.as_slice())
     }
 
+    /// Pour un chemin [P, H, …, F] : les sites d'appel des fonctions INTERMÉDIAIRES (H → …, … → F),
+    /// mis bout à bout, du plus proche de F au plus proche de P. Ce sont les étages que le DWARF
+    /// aurait donnés si ces fonctions avaient été inlinées : leur fichier (ex.
+    /// « sha3-0.10.9/src/lib.rs ») devient visible pour le critère `source` des exceptions.
+    /// Si une fonction intermédiaire appelle la suivante à plusieurs endroits, tous sont gardés.
+    pub fn sites_intermediaires(&self, chemin: &[String]) -> Site {
+        let mut tout = Site::default();
+        // Arêtes (chemin[i] → chemin[i+1]) pour i = n-2 … 1 : de la plus proche de F à celle qui
+        // suit P. L'arête i = 0 (P → …) est exclue.
+        for i in (1..chemin.len().saturating_sub(1)).rev() {
+            for site in self.sites(&chemin[i], &chemin[i + 1]) {
+                tout.fonctions.extend(site.fonctions.iter().cloned());
+                tout.lieux.extend(site.lieux.iter().cloned());
+            }
+        }
+        tout
+    }
+
     /// Les chemins d'appels qui mènent du périmètre à `fonction`, au plus `profondeur_max` appels.
     ///
     /// Chaque chemin va de la fonction du périmètre jusqu'à `fonction` : `[P, H, fonction]`
@@ -185,6 +203,31 @@ mod tests {
         // Site sans DWARF : rien à enlever.
         let c = appelees_du_contexte(&noms(&["P", "F"]), &noms(&["F"]), &Site::default());
         assert_eq!(c, noms(&["F"]));
+    }
+
+    /// Les étages « comme si c'était inliné » des fonctions intermédiaires : pour P → H → G → F,
+    /// les sites où G appelle F, puis où H appelle G (du plus proche de F au plus proche de P).
+    /// Le site de P (P → H) n'en fait pas partie : il est jugé à part, site par site.
+    #[test]
+    fn sites_intermediaires_du_chemin() {
+        let mut g = Graphe::default();
+        let site = |f: &str, fichier: &str, l| Site { fonctions: vec![f.into()], lieux: vec![(Some(fichier.into()), Some(l))] };
+        g.ajouter_appel("P", "H", site("P", "p.rs", 1));
+        g.ajouter_appel("H", "G", site("H", "sha3-0.10.9/src/lib.rs", 5));
+        g.ajouter_appel("G", "F", site("G", "g.rs", 7));
+        g.ajouter_appel("G", "F", site("G", "g.rs", 8));
+        let s = g.sites_intermediaires(&noms(&["P", "H", "G", "F"]));
+        assert_eq!(s.fonctions, noms(&["G", "G", "H"]));
+        assert_eq!(
+            s.lieux,
+            vec![
+                (Some("g.rs".into()), Some(7)),
+                (Some("g.rs".into()), Some(8)),
+                (Some("sha3-0.10.9/src/lib.rs".into()), Some(5)),
+            ]
+        );
+        // Appel direct : aucun intermédiaire.
+        assert_eq!(g.sites_intermediaires(&noms(&["P", "H"])), Site::default());
     }
 
     /// Appel direct P → F : aucune fonction intermédiaire.

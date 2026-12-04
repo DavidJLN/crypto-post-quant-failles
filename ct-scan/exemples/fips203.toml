@@ -13,13 +13,13 @@ source = "core/src/iter/adapters/step_by.rs"
 raison = "NTT (ntt.rs:25 et 77 en 0.5.0) : `for start in (0..256).step_by(2 * len)`, le pas est un compteur de boucle indépendant de la clé"
 
 [[public]]
-source = "block-buffer-"
+source = "block-buffer-0.10.4/"
 fonction = "split_blocks"
 raison = """Hachage SHA3/SHAKE : data.len() ÷ taille de bloc (72 ou 136). Seule la LONGUEUR de l'entrée est divisée,
 jamais son contenu. Appelants : h(ek), shake256_wiped (PRF s‖b, J z‖c), sha3_512_wiped (G) : longueurs fixées par le jeu de paramètres"""
 
 [[public]]
-source = "block-buffer-"
+source = "block-buffer-0.10.4/"
 fonction = "to_blocks_mut"
 raison = "Lecture SHAKE128 dans sample_ntt : longueur du tampon de sortie (3 octets) ÷ 168. Longueur constante ; en plus, la matrice A dérive de rho qui est public"
 
@@ -27,19 +27,19 @@ raison = "Lecture SHAKE128 dans sample_ntt : longueur du tampon de sortie (3 oct
 # appelée par fips203 (graphe d'appels, étape 5). Portes d'entrée vues à -Oz : h, shake256_wiped,
 # sha3_512_wiped, xof → ChunksExact::zip / ChunksMut::zip (iter.rs:1903, uint_macros.rs div_ceil),
 # sample_ntt → XofReader::read. Seule la longueur est divisée (÷ 72, 136 ou 168).
-# `appelee` ne regarde que les fonctions APPELÉES : une division propre à
-# `fips203::sampling::sample_ntt::<…sha3::…>` (dont le NOM contient « sha3:: ») n'est pas couverte.
-[[public]]
-appelee = "sha3::"
-raison = "fonction de hachage SHA-3 / SHAKE appelée par fips203 : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
-
+#
 # Variante : l'appel est fait par du code de sha3 INLINÉ dans fips203 (shake256_wiped, sha3_512_wiped :
-# sha3-0.10.9/src/state.rs:45, `self.state.iter_mut().zip(block.chunks_exact(8))`). Le DWARF ne donne
-# aux fonctions inlinées que leur nom court (sans « sha3:: ») : on reconnaît ce code à son FICHIER.
-# Division : longueur du bloc (taille fixe, 72 ou 136) ÷ 8. Vérifié avec llvm-objdump (x86 -Oz).
+# sha3-0.10.9/src/state.rs:45, `self.state.iter_mut().zip(block.chunks_exact(8))` : longueur du bloc ÷ 8,
+# vérifié avec llvm-objdump, x86 -Oz). Le DWARF ne donne aux fonctions inlinées que leur nom court (sans
+# « sha3:: ») : on reconnaît ce code à son FICHIER. D'où `source` seul, sans `appelee` : cette exception
+# couvre le code de sha3, qu'il soit inliné ou appelé (y compris les chemins vus ci-dessus).
+#
+# Épinglée à la version de sha3 ; les versions de toute la pile de hachage (block-buffer, keccak, digest)
+# sont contrôlées dans les Cargo.lock par non-regression.sh (`pile_de_hachage`). Si une version change,
+# relire le nouveau code avant de mettre à jour la version ici et dans non-regression.sh.
 [[public]]
-source = "sha3-0.10"
-raison = "code de sha3 0.10 (inliné ou appelé) : découpage d'un bloc de taille fixe en mots de 8 octets, longueur ÷ 8"
+source = "sha3-0.10.9/"
+raison = "code de sha3 0.10.9 (inliné ou appelé) : longueur de l'entrée, de la sortie ou d'un bloc ÷ taille de bloc ou ÷ 8, jamais le contenu"
 
 # aarch64 -Oz : le même appel passe par une rampe sans DWARF. fips203 0.5.0, objet cgu.2 :
 # OUTLINED_FUNCTION_2 = `add x2, x19, #0xc8` (fin de l'état Keccak, 25 × 8 octets) puis saut terminal

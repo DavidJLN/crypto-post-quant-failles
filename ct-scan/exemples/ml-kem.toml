@@ -18,8 +18,11 @@ source = "core/src/slice/iter.rs"
 raison = """chunks()/chunks_exact() : nombre de blocs = longueur ÷ taille de bloc, deux tailles fixes.
 Sites : module-lattice encoding.rs:97-98 et 122-123 (byte_encode/byte_decode, 256 coefficients ÷ pas typenum) ;
 ml-kem algebra.rs:60 (rej_uniform, longueur du tampon SHAKE ÷ 3, tampon dérivé de rho qui est public).
-Revérifié sur master b26db85 (3 décembre 2026) : mêmes sites (rej_uniform passe en algebra.rs:66) ; les
-nouveaux chunks_exact (montgomery.rs, sample_poly_cbd algebra.rs:115) ne produisent aucune division."""
+Revérifié sur master b26db85 (3 décembre 2026) : mêmes sites (rej_uniform passe en algebra.rs:66), plus
+sample_poly_cbd algebra.rs:115 (`bytes.chunks_exact(…).zip(coeffs.chunks_exact_mut(…))`, -Os/-Oz) : le
+compilateur garde Zip / ChunksExactMut<i16>::size à part (vu grâce au graphe d'appels le 4 décembre ;
+vérifié à la main le 3 décembre avec llvm-objdump : longueur ÷ taille de bloc). Les octets découpés
+sont secrets (sortie de PRF), mais seule la LONGUEUR de la tranche est divisée."""
 
 # Fonctions de hachage APPELÉES par ml-kem (graphe d'appels, étape 5) : G = SHA3-512, H = SHA3-256,
 # J / PRF = SHAKE256, XOF = SHAKE128. Elles ne sont pas inlinées : avant le graphe d'appels, leurs
@@ -33,15 +36,38 @@ nouveaux chunks_exact (montgomery.rs, sample_poly_cbd algebra.rs:115) ne produis
 # Ces longueurs sont fixées par FIPS 203 (32, 64, 64·η octets, blocs de 168 pour sample_ntt), ou ce sont
 # celles de la clé publique (800 / 1184 / 1568). `appelee` ne regarde que les fonctions APPELÉES : une
 # division propre à ml-kem (même dans `sample_ntt::<…sha3::…>`) n'est pas couverte.
+#
+# Chaque exception est ÉPINGLÉE à la version de la crate de hachage APPELÉE (`source` = dossier
+# « crate-version/ ») : ce fichier doit apparaître dans un étage du chemin (l'instruction, une fonction
+# intermédiaire, ou le code inliné au point d'appel). Les crates du dessous (sponge-cursor, keccak,
+# block-buffer…) ne sont pas épinglées ici : leurs versions sont contrôlées dans les Cargo.lock par
+# non-regression.sh (fonction `pile_de_hachage`). Si une version change, la non-régression échoue :
+# relire le nouveau code, puis mettre à jour la version ici et dans non-regression.sh.
+
+# ml-kem 0.1.x : sha3 0.10.9. Une partie des chemins ne passe que par des fichiers de block-buffer
+# 0.10.4 (pas de fichier de sha3 dans la pile) : il faut aussi l'épingler.
+[[public]]
+appelee = "sha3::"
+source = "sha3-0.10.9/"
+raison = "sha3 0.10.9 appelée par ml-kem : longueur ÷ taille de bloc (voir le commentaire)"
 
 [[public]]
 appelee = "sha3::"
-raison = "fonction de hachage SHA-3 appelée par ml-kem : seules des longueurs sont divisées par la taille de bloc (voir le commentaire)"
+source = "block-buffer-0.10.4/"
+raison = "block-buffer 0.10.4 (lib.rs:343, sealed.rs:23 : `data.len() / N::USIZE`) sous sha3, appelée par ml-kem"
 
-# Depuis ml-kem 0.3, SHAKE vient de la crate `shake` (ShakeReader), et plus de `sha3`.
+# ml-kem 0.3.4 et master : sha3 0.12.0 (SHA3-256/512) et shake 0.1.0 (SHAKE), sur sponge-cursor 0.1.0
+# et keccak 0.2.2. Cas vérifié dans le code machine (ARM -Oz, OUTLINED_FUNCTION_36 du cgu.3, sous
+# ShakeReader::read) : `mov w24, #136 ; udiv x8, x21, x24`, x21 = longueur du tampon de sortie.
+[[public]]
+appelee = "sha3::"
+source = "sha3-0.12.0/"
+raison = "sha3 0.12.0 appelée par ml-kem : longueur ÷ taille de bloc (voir le commentaire)"
+
 [[public]]
 appelee = "shake::"
-raison = "SHAKE128/256 (crate shake) appelée par ml-kem : seule la longueur du tampon de sortie est divisée par RATE (vérifié dans le code machine ARM, voir le commentaire)"
+source = "shake-0.1.0/"
+raison = "shake 0.1.0 appelée par ml-kem : longueur du tampon de sortie ÷ RATE (sponge-cursor lib.rs:210, `buf.chunks_exact_mut(RATE)`)"
 
 # Les deux exceptions suivantes ne servent que pour ml-kem master (../etape4-mlkem/dev, PR #421 :
 # arithmétique de Montgomery dans src/algebra/montgomery.rs). À -Oz seulement, x86 et ARM.
@@ -68,6 +94,6 @@ source = "core/src/iter/adapters/step_by.rs"
 raison = "NTT de ml-kem 0.1.x (algebra.rs:353/376 en 0.1.0, 357/380 en 0.1.1) : `for start in (0..256).step_by(2 * len)`, le pas est un compteur de boucle (2, 4... 256), indépendant de la clé"
 
 [[public]]
-source = "block-buffer-"
+source = "block-buffer-0.10.4/"
 fonction = "split_blocks"
 raison = "SHA3-512 (fonction G de FIPS 203) via block-buffer 0.10 : data.len() ÷ taille de bloc (72). Seule la LONGUEUR de l'entrée est divisée, et elle est fixe (32 ou 64 octets)"

@@ -21,9 +21,22 @@ perimetre = ["slh-dsa"]
 # et 360-362 (`buf.len() / U::USIZE`, découpage du tampon en blocs) et uint_macros.rs (div_ceil).
 # Seule la LONGUEUR est divisée par la taille de bloc (136) ; elle est fixée par le jeu de paramètres
 # (N, taille d'adresse) ou c'est celle du message (public).
+# Épinglée à la version de sha3 (`source` = « crate-version/ ») ; les versions de toute la pile
+# (hybrid-array, block-buffer, keccak, digest) sont contrôlées dans les Cargo.lock par
+# non-regression.sh (`pile_de_hachage`). Si une version change, relire le nouveau code avant de mettre
+# à jour la version ici et dans non-regression.sh.
 [[public]]
 appelee = "sha3::"
-raison = "SHAKE256 appelée par slh-dsa : longueur de l'entrée ou de la sortie ÷ taille de bloc (hybrid-array, core), jamais le contenu"
+source = "sha3-0.11.0/"
+raison = "SHAKE256 (sha3 0.11.0) appelée par slh-dsa : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
+
+# Une partie des chemins (Shake256::update / chain, finalize_xof_into) ne passe par aucun fichier de
+# sha3 : Shake256 délègue tout à block-buffer 0.12.1, qui découpe le tampon avec hybrid-array
+# (lib.rs:337-339, 360-362 : `buf.len() / U::USIZE`). On épingle donc aussi block-buffer.
+[[public]]
+appelee = "sha3::"
+source = "block-buffer-0.12.1/"
+raison = "block-buffer 0.12.1 sous SHAKE256 (sha3), découpage en blocs par hybrid-array : longueur ÷ taille de bloc, jamais le contenu"
 
 [[public]]
 source = "core/src/"
