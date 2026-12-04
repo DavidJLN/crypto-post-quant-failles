@@ -1,0 +1,26 @@
+# Harness pour analyser sntrup-kem (RustCrypto/KEMs) : Streamlined NTRU Prime, les 6 jeux de paramètres.
+#
+# Version publiée 0.1.0-rc.0 (crates.io). Son dossier src/ est IDENTIQUE à celui du dépôt KEMs au
+# commit b26db85 (vérifié avec `diff -r` le 4 décembre 2026) : un seul harness suffit pour les deux.
+#
+# Pourquoi sntrup en priorité : NTRU Prime calcule modulo 3 et modulo un q PREMIER (4591 pour
+# sntrup761). Contrairement à ML-KEM, il n'y a pas de NTT : le décodage des clés et des chiffrés
+# utilise un encodage en base variable, avec des quotients et des restes par des modules non
+# puissances de 2. C'est le terrain idéal pour une division.
+
+[package]
+name = "harness-sntrup"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "harness.rs"
+
+[dependencies]
+# Fonctionnalités par défaut : kgen, ecap, dcap. Pas `force-scalar` : sur x86_64 sans AVX2 (cible
+# par défaut), le code scalaire est choisi À LA COMPILATION ; sur aarch64, c'est NEON.
+sntrup-kem = "=0.1.0-rc.0"
+# Générateur déterministe : encapsulate() demande un générateur aléatoire ; pour le harness, on le
+# crée à partir d'une graine (même générateur que generate_key_deterministic de sntrup-kem).
+rand_chacha = "0.10"

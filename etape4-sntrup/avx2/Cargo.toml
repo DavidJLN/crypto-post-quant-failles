@@ -1,0 +1,26 @@
+# Variante du harness sntrup-kem : chemin AVX2 sur x86_64.
+#
+# sntrup-kem choisit son code SIMD À LA COMPILATION (`#[cfg(target_feature = "avx2")]`), pas à
+# l'exécution. Une compilation x86_64 ordinaire (sans AVX2) ne contient donc QUE le code scalaire :
+# le code AVX2, que la plupart des machines actuelles exécuteraient avec `-C target-cpu=native`,
+# n'a jamais été scanné. Le fichier .cargo/config.toml de ce dossier active AVX2 pour x86_64.
+#
+# Même source et mêmes tests que ../actuel.
+
+[package]
+name = "harness-sntrup-avx2"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "harness_sntrup"
+path = "../actuel/harness.rs"
+
+[[test]]
+name = "harness"
+path = "../actuel/tests/harness.rs"
+
+[dependencies]
+sntrup-kem = "=0.1.0-rc.0"
+rand_chacha = "0.10"

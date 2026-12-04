@@ -165,10 +165,14 @@ rust-crypto/
 │   ├── actuel/               harness pour libcrux-ml-kem + libcrux-ml-dsa 0.0.12 (portable + AVX2 / NEON)
 │   └── RESULTATS.md          ce qu'on a trouvé
 │
-└── etape4-cryptobigint/   ← ÉTAPE 4 (suite) : crypto-bigint, les grands entiers (RSA, courbes elliptiques)
-    ├── actuel/               harness pour crypto-bigint 0.7.11 (Uint, BoxedUint, Montgomery)
-    ├── historique/           témoin 0.5.5 (division 128 bits par appel à __umodti3)
-    └── RESULTATS.md          ce qu'on a trouvé
+├── etape4-cryptobigint/   ← ÉTAPE 4 (suite) : crypto-bigint, les grands entiers (RSA, courbes elliptiques)
+│   ├── actuel/               harness pour crypto-bigint 0.7.11 (Uint, BoxedUint, Montgomery)
+│   ├── historique/           témoin 0.5.5 (division 128 bits par appel à __umodti3)
+│   └── RESULTATS.md          ce qu'on a trouvé
+└── etape4-sntrup/         ← ÉTAPE 4 (suite) : sntrup-kem, Streamlined NTRU Prime (6 jeux)
+    ├── actuel/               harness + tests (vecteurs IETF) : x86 scalaire, ARM NEON
+    ├── avx2/                 même harness, AVX2 activé pour x86 (.cargo/config.toml)
+    └── scalaire/             même harness, fonctionnalité force-scalar (code scalaire sur ARM)
 ```
 
 ---
@@ -469,6 +473,39 @@ Résultat sur la 0.7.11 : 26 / 24 suspects (x86 / ARM, O3) sans exception, **0**
 exceptions vérifiées. Les failles corrigées en 0.7.6 et 0.7.11 étaient des branchements (phase 2).
 Voir [`etape4-cryptobigint/RESULTATS.md`](etape4-cryptobigint/RESULTATS.md).
 
+### Étape 4 (suite) : `sntrup-kem`, Streamlined NTRU Prime
+
+**But** : la première des nouvelles cibles du dépôt RustCrypto/KEMs. NTRU Prime calcule modulo 3 et
+modulo un q **premier** (4591 pour sntrup761, celui d'OpenSSH). Il n'y a pas de NTT, et l'encodage des
+clés et des chiffrés est en base variable, avec des quotients et des restes par des modules qui ne
+sont pas des puissances de 2. C'est le terrain idéal pour une division. La crate est récente
+(0.1.0-rc.0, sources identiques au dépôt git) et annonce « du temps constant partout ».
+
+```bash
+(cd etape4-sntrup/actuel && cargo test --release)   # 5 tests, dont les vecteurs du brouillon IETF
+cd ct-scan
+bash scan-matrice.sh ../etape4-sntrup/actuel exemples/sntrup-kem.toml
+```
+
+Une nouveauté : **le code SIMD est choisi à la compilation** (`#[cfg(target_feature = "avx2")]`), pas
+à l'exécution. Une compilation x86_64 ordinaire ne contient donc que le code scalaire, et le code AVX2
+n'aurait jamais été scanné. D'où trois harness qui partagent le même source et les mêmes tests :
+`actuel` (x86 scalaire, ARM NEON), `avx2` (un `.cargo/config.toml` active AVX2 : 277 instructions
+vectorielles de plus) et `scalaire` (fonctionnalité `force-scalar`, pour ARM).
+
+Résultat, identique sur les trois variantes : 3 suspects à O3 et Os, 8 à Oz, **0** avec les 4
+exceptions vérifiées. La seule division du source est dans le décodage (`encoding.rs:36`) :
+`v = 2^31 ÷ m`. Le code machine le confirme : le dividende est la constante `0x80000000`, et le
+diviseur est un module calculé à partir de q seul. La donnée décodée passe ensuite par deux
+réductions de Barrett, sans division. Elle n'existe que parce que les paramètres sont lus à
+l'exécution : le compilateur ne voit pas m comme une constante. Les autres divisions (Oz) portent sur
+des longueurs, et sur ⌈q/3⌉.
+
+**Bilan** : aucune division matérielle sur un secret dans sntrup-kem 0.1.0-rc.0, sur les trois
+chemins de code. Pour la phase 2 (branchements), on note dès maintenant : la génération de clés
+recommence tant que g n'est pas inversible (un nombre d'essais secret, mais indépendant de la clé
+finale), et `decode_single` branche sur m (public).
+
 ### Étape 5 : durcir l'outil
 
 **Premier chantier : les exceptions par numéro de ligne.** Jusqu'ici, une exception visait un
@@ -673,6 +710,13 @@ Les divisions de la 0.7.11 sont dans des fonctions `_vartime` (racine carrée, c
 ou portent sur une **taille** (nombre de bits, longueur en octets). Les deux fautes de la 0.5.5 ont
 disparu du code machine de la 0.7.11.
 
+Analyse de `sntrup-kem` 0.1.0-rc.0 (6 jeux de paramètres, nombre de suspects, identique sur x86 et ARM) :
+
+| | O3 | Os | Oz |
+|---|:-:|:-:|:-:|
+| **sans exception** (x86 scalaire, x86 AVX2, ARM NEON, ARM scalaire) | 3 (`2^31 ÷ m`) | 3 | 8 (+ longueurs, ⌈q/3⌉) |
+| **avec les 4 exceptions vérifiées** | 0 | 0 | 0 |
+
 ---
 
 ## 7. Feuille de route
@@ -683,7 +727,7 @@ disparu du code machine de la 0.7.11.
 | 1 | Voir une division dans l'assembleur | ✅ |
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
-| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅ (+ 4 témoins historiques en non-régression) | ✅ |
+| 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD) (+ 4 témoins historiques en non-régression) ; reste `hqc-kem`, `frodo-kem` | 🔶 |
 | 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |

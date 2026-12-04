@@ -1,0 +1,25 @@
+# Variante du harness sntrup-kem : code SCALAIRE partout (fonctionnalité `force-scalar`).
+#
+# Sur aarch64, sntrup-kem utilise toujours NEON (choix à la compilation) : le code scalaire n'y est
+# jamais compilé par défaut. Cette variante le force, pour scanner aussi le code scalaire sur ARM
+# (utilisé par ceux qui activent `force-scalar`, et proche de ce que produiraient d'autres cibles).
+#
+# Même source et mêmes tests que ../actuel.
+
+[package]
+name = "harness-sntrup-scalaire"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "harness_sntrup"
+path = "../actuel/harness.rs"
+
+[[test]]
+name = "harness"
+path = "../actuel/tests/harness.rs"
+
+[dependencies]
+sntrup-kem = { version = "=0.1.0-rc.0", features = ["force-scalar"] }
+rand_chacha = "0.10"

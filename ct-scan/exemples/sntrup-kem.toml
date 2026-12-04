@@ -1,0 +1,57 @@
+# Configuration ct-scan pour sntrup-kem (RustCrypto/KEMs, Streamlined NTRU Prime), version 0.1.0-rc.0.
+#
+# Périmètre :
+#   - sntrup-kem : tout le schéma (arithmétique modulo q et modulo 3, inverses, encodages, tri en
+#     temps constant pour les poids fixes) ;
+#   - ctutils    : les comparaisons / sélections censées être en temps constant.
+# Hors périmètre : sha2 (hachage), rand_chacha (le générateur qui dérive les secrets de la graine).
+perimetre = ["sntrup-kem", "ctutils"]
+
+# Exceptions : ajoutées une par une, APRÈS vérification à la main (4 décembre 2026, rustc 1.100.1).
+# Toutes épinglées à la version par le chemin du fichier (`sntrup-kem-0.1.0-rc.0/`) : une nouvelle
+# version fait réapparaître les divisions, à revérifier.
+#
+# Sans exception : 3 suspects à O3 et Os, 8 à Oz, identiques sur x86_64 et aarch64.
+
+# --- 1. Décodage en base variable : v = 2^31 ÷ m ---------------------------------------------------
+# rq/encoding.rs:36, `uint32_divmod_uint14` : `let v = (0x80000000u32 as u64) / (m32 as u64);`, puis
+# deux réductions de Barrett (multiplications) pour le quotient et le reste de la DONNÉE x.
+# Vérifié dans le code machine (x86 O3 / Oz, aarch64 O3 / Oz) :
+#   x86   : `movl $0x80000000, %eax ; xorl %edx, %edx ; divl %r10d`, r10d = m (paramètre) ;
+#   ARM   : `mov w15, #0x80000000` … `udiv w1, w15, w2`, w2 lu dans la table des modules.
+# Dividende CONSTANT, diviseur = un module m. Les modules ne dépendent que de q : `m = vec![q; p]`
+# (ou ⌈q/3⌉), puis les produits m[2i]·m[2i+1] réduits par 256 (encode / decode, lignes 82, 159, 201).
+# La donnée décodée n'entre jamais dans la division. En plus, decode ne lit que des données
+# publiques : la clé publique (rq_decode) et le chiffré (rounded_decode).
+# Pourquoi une vraie division : les paramètres sont lus à l'exécution (`P::params()`), le
+# compilateur ne voit pas m comme une constante.
+[[public]]
+source = "sntrup-kem-0.1.0-rc.0/src/rq/encoding.rs"
+fonction = "uint32_divmod_uint14"
+raison = "v = 2^31 ÷ m : dividende constant, m = module public dérivé de q (vérifié dans le code machine x86 et ARM) ; la donnée passe par Barrett"
+
+# --- 2. ⌈q/3⌉ (-Oz seulement) ----------------------------------------------------------------------
+# rounded_encode / rounded_decode : `(params.q as u16).div_ceil(3)` : le module des coefficients
+# arrondis. q est un paramètre public. (À O3 / Os, le compilateur remplace ÷ 3 par une multiplication.)
+[[public]]
+source = "sntrup-kem-0.1.0-rc.0/src/rq/encoding.rs"
+lignes = [285, 301]
+raison = "⌈q/3⌉ : q est un paramètre public du jeu (4591 pour sntrup761)"
+
+# --- 3. Encodage des petits polynômes : longueur ÷ 4 (-Oz) -----------------------------------------
+# zx.rs:10 et 28 : `f.chunks(4)` / `f.chunks_mut(4)` (4 trits par octet). f est SECRET (clé privée),
+# mais seule sa LONGUEUR p est divisée ; les coefficients ne passent que par des décalages et des
+# additions. Le compilateur garde Chunks<i8>::size à part (graphe d'appels).
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "sntrup_kem::zx::encoding::"
+raison = "zx encode / decode : f.chunks(4), longueur p (publique) ÷ 4 ; les trits secrets ne sont pas divisés"
+
+# --- 4. Remplissage de rho par ChaCha20 (-Oz) -------------------------------------------------------
+# ops.rs:36 (keygen) : `rng.fill_bytes(&mut rho)`, inliné : ChaCha20 découpe le tampon en mots de
+# 4 octets, `chunks_exact_mut(4).zip(mots u32)` : longueur de rho (small_encode_size, publique) ÷ 4.
+# Sur aarch64, l'appel passe par une rampe OUTLINED_FUNCTION (fichier ops.rs, sans ligne).
+[[public]]
+source = "core/src/slice/iter.rs"
+appelee = "ChunksExactMut<u8>, &mut core::slice::iter::Iter<u32>>"
+raison = "remplissage d'un tampon par le générateur : longueur du tampon (publique) ÷ 4 octets par mot de 32 bits"

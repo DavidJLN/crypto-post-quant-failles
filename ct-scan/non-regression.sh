@@ -180,6 +180,15 @@ doit_trouver     etape4-cryptobigint/historique  exemples/crypto-bigint.toml "cr
                  "crypto-bigint-0.5.5/src/uint/shl.rs:86"
 doit_etre_propre etape4-cryptobigint/actuel      exemples/crypto-bigint.toml
 
+# sntrup-kem 0.1.0-rc.0 (Streamlined NTRU Prime) : la seule division du source est v = 2^31 ÷ m dans
+# le décodage (dividende constant, m = module public), plus des longueurs à -Oz (vérifiées dans le code
+# machine, voir exemples/sntrup-kem.toml). Le code SIMD est choisi À LA COMPILATION : trois harness
+# pour couvrir les trois chemins (x86 scalaire + ARM NEON ; x86 AVX2 ; scalaire partout).
+# Pas de témoin historique : première version de la crate.
+doit_etre_propre etape4-sntrup/actuel            exemples/sntrup-kem.toml
+doit_etre_propre etape4-sntrup/avx2              exemples/sntrup-kem.toml
+doit_etre_propre etape4-sntrup/scalaire          exemples/sntrup-kem.toml
+
 # Versions de la pile de hachage, telles qu'elles ont été relues (4 décembre 2026). Voir pile_de_hachage.
 ANCIENNE="block-buffer-0.10.4 digest-0.10.7 keccak-0.1.6 sha3-0.10.9"
 pile_de_hachage  etape4-mlkem/historique/vuln    "$ANCIENNE hybrid-array-0.2.3"
