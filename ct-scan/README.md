@@ -133,6 +133,53 @@ dans la fonction du périmètre, il faut reconnaître ce code à son fichier : `
 
 `--sans-appels` rétablit l'ancien comportement (utile pour comparer).
 
+### `appelants` : les bouts de code partagés (`OUTLINED_FUNCTION_n`)
+
+Sur ARM en `-Oz`, le compilateur sort du code commun dans des fonctions partagées sans nom ni ligne,
+`OUTLINED_FUNCTION_n`. Leur **numéro change avec la version de rustc** (fips204 : `_5` sous 1.100, `_4`
+sous 1.92), alors une exception qui vise le numéro casse au changement de compilateur. Ce qui ne change
+pas, ce sont leurs **appelants**. Le critère `appelants` exige que **tous** les appelants directs de la
+fonction englobante (lus dans le graphe d'appels, dans le même `.o`) contiennent le motif :
+
+```toml
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+englobante = "OUTLINED_FUNCTION_"
+appelants = "fips203::k_pke::k_pke_decrypt::"
+raison = "longueur de dk ÷ 384 sortie dans une fonction partagée (corps et appelants vérifiés)"
+```
+
+- Un seul appelant différent suffit à refuser l'exception. Si une fonction en temps constant se met à
+  partager ce bout de code, le suspect réapparaît.
+- Sans appelant connu (appel par pointeur…), l'exception est refusée.
+- Pour une division atteinte par un chemin d'appels, l'englobante est la fonction P du périmètre
+  (comme pour `englobante`), et ce sont **ses** appelants qui comptent.
+- Ce critère remplace la vérification `llvm-objdump` des appelants, pas celle du **corps** : il faut
+  toujours lire la division (`mov #384 ; udiv`) avant d'écrire l'exception.
+
+### Plusieurs versions de rustc
+
+Le code machine dépend du compilateur : une division inlinée par l'un peut rester un appel chez un
+autre, ou sortir dans une `OUTLINED_FUNCTION`. `TOOLCHAIN` choisit la version, et `non-regression.sh`
+passe la variable à chaque scan :
+
+```bash
+TOOLCHAIN=1.92.0 bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
+TOOLCHAIN=1.89.0 bash non-regression.sh     # IGNORÉ pour un harness qui ne compile pas avec ce rustc
+```
+
+Pour que ce soit fiable, `scan-matrice.sh` :
+- compile dans un dossier par version (`…-Oz-1.92.0`) ;
+- force les symboles au schéma **v0** (`-C symbol-mangling-version=v0`, passé par `--config` pour
+  **s'ajouter** aux options du harness, comme `+avx2`, au lieu de les remplacer). L'ancien schéma, par
+  défaut jusqu'à rustc 1.92, efface les paramètres génériques des noms, et les exceptions qui
+  visent un type (`ChunksExactMut<u8>`) ne s'appliqueraient plus ;
+- analyse **exactement** les `.rlib` que Cargo vient de produire (sortie `--message-format=json`), et
+  pas tout le dossier, où restent des compilations périmées.
+
+De son côté, ct-scan refuse de conclure (code 2) s'il n'a analysé aucun objet, ou aucune fonction du
+périmètre. Un « 0 suspect » sur un mauvais dossier serait trompeur.
+
 ### Bilan des exceptions
 
 ct-scan applique la **première** exception qui correspond. Une exception large placée en tête peut donc
@@ -207,7 +254,8 @@ SARIF=~/rapports-sarif bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa
 #               fips204 0.1.0 (high_low.rs:43, + autres vraies fautes de cette version, listées),
 #               crypto-bigint 0.5.5 (mul_mod.rs:16 : call __umodti3 ; + shl.rs:86)
 #   propres   : ml-dsa rc.3, ml-kem 0.1.1, ml-kem 0.3.4, ml-kem master b26db85, fips203 0.1.2, fips203 0.5.0, fips204 0.5.0,
-#               fips205 0.5.0, slh-dsa 0.2.0-rc.5, libcrux 0.0.12, crypto-bigint 0.7.11
+#               fips205 0.5.0, slh-dsa 0.2.0, libcrux 0.0.12, crypto-bigint 0.7.11, sntrup, hqc, frodo
+#   avec un autre compilateur : TOOLCHAIN=1.89.0 (ou 1.92.0, nightly) bash non-regression.sh
 #   corrigée  : fips204 0.1.1 (plus rien dans high_low.rs / helpers.rs) ; d'autres suspects connus
 #               restent (`b % 5`, et sur ARM une division publique attribuée à une mauvaise ligne)
 bash non-regression.sh
@@ -308,10 +356,13 @@ ligne, mais il ne peut pas montrer l'extrait de code. Il faut le lire dans `~/.c
 - Une bibliothèque qui choisit son implémentation **à l'exécution** (libcrux : portable / AVX2 / NEON)
   n'a dans son binaire que les implémentations activées par les features. Le harness doit les activer,
   selon la cible, sinon elles ne sont pas analysées.
-- `scan-matrice.sh` analyse tous les `.rlib` du dossier de compilation : si on change les dépendances
-  d'un harness, d'anciens `.rlib` peuvent y rester. En cas de doute, supprimer
-  `~/cargo-target/scan/<nom-du-package>-*`. Ce dossier porte le nom du **package** Cargo du harness
-  (unique), pas celui de son dossier (`vuln`, `actuel`… se répètent).
+- Le dossier de compilation `~/cargo-target/scan/<nom-du-package>-<cible>-O<niveau>[-<rustc>]` porte le
+  nom du **package** Cargo du harness (unique), pas celui de son dossier (`vuln`, `actuel`… se
+  répètent). Il garde d'anciens `.rlib`, mais `scan-matrice.sh` ne les lit plus : il prend la liste
+  donnée par Cargo.
+- Une même `OUTLINED_FUNCTION_n` peut exister dans plusieurs `.o` avec des corps différents : le rapport
+  les regroupe sous un seul nom (« 2 dans 2 objet(s) »). Pour une exception `appelants`, vérifier le
+  corps et les appelants **dans chaque objet** (`llvm-objdump -dr`, relocations `R_AARCH64_CALL26`).
 - Les routines de division (`__udivti3`…) sont reconnues par le **nom** lu dans la relocation de
   l'appel, donc seulement dans les `.o` non liés (les `.rlib`), ce que lit ct-scan. Dans un binaire
   déjà lié, ce nom a disparu de l'instruction.

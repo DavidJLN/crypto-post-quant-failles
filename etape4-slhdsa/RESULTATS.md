@@ -11,7 +11,7 @@ elle-même, et c'est fips205 qui sert de référence.
 
 ```
 etape4-slhdsa/
-└── actuel/          harness pour slh-dsa 0.2.0-rc.5 (avril 2026), les 12 jeux de paramètres
+└── actuel/          harness pour slh-dsa 0.2.0 (d'abord 0.2.0-rc.5, avril 2026), les 12 jeux de paramètres
 ```
 
 Les tests ont été **écrits avant le code** : un premier `cargo test` a échoué (28 erreurs, toutes
@@ -39,6 +39,31 @@ signature de slh-dsa ne **demande** même pas de générateur. FIPS 205 prend al
 |---|---|---|---|---|---|---|
 | 0.2.0-rc.5, **sans exception** | 0 | 0 | 32 | 6 | 0 | 10 |
 | 0.2.0-rc.5, avec les 6 exceptions | **0** | **0** | **0** | **0** | **0** | **0** |
+| 0.2.0, **sans exception** (graphe d'appels compris, étape 5) | 6 | 2 | 38 | 6 | 2 | 18 |
+| 0.2.0, avec les 6 exceptions | **0** | **0** | **0** | **0** | **0** | **0** |
+
+### Mise à jour : slh-dsa 0.2.0 (étape 5, 4 décembre 2026)
+
+Question de départ : la branche `master` (commit 69d25bc, « slh-dsa v0.2.0 ») touche-t-elle à
+l'arithmétique ? **Non.** Le diff depuis rc.5 ne change que le **hachage** : sha3 0.11 est remplacé
+par la crate `shake` 0.1 (sur sponge-cursor 0.1 et keccak 0.2.2, la pile d'ml-kem 0.3.4 et de
+hqc-kem). crypto-bigint n'y sert qu'aux tests. 0.2.0 étant publiée sur crates.io, le harness y est passé :
+
+- les 6 tests passent **sans changement** (dont les 12 signatures identiques à fips205) ;
+- les exceptions de hachage visent maintenant `shake-0.1.0/`, et `non-regression.sh` contrôle la
+  nouvelle pile (`shake-0.1.0 sponge-cursor-0.1.0` au lieu de `sha3-0.11.0`) ;
+- les 3 exceptions numérotées (`OUTLINED_FUNCTION_4`, `_0`, `_14`) cassaient avec rustc 1.89 / 1.92,
+  comme leurs commentaires le prévoyaient. Elles sont remplacées par **une** exception avec le nouveau
+  critère `appelants = "::write_to"` : un bout de code partagé est public seulement si **tous** ses
+  appelants sont des `write_to`. Corps et appelants vérifiés avec `llvm-objdump` (fors : `mov #24 ;
+  udiv`, ← ForsMTSig::write_to ; hypertree : `udiv ; mul ; sub`, ← HypertreeSig::write_to, 12 jeux) ;
+- avec 1.89 / 1.92 sur ARM `-Oz`, `Iter<XmssSig>::size` sort sa division (`sub ; udiv` : différence de
+  pointeurs ÷ taille d'un élément) dans une fonction partagée hors périmètre : une exception de plus,
+  sur le site d'appel `zip.rs`.
+
+Résultat : **0 suspect sur 24 configurations** (rustc 1.89, 1.92, 1.100, nightly × 2 cibles × 3 niveaux).
+Les chiffres « sans exception » de 0.2.0 sont plus élevés que ceux de rc.5 parce qu'ils comptent aussi
+les divisions du hachage **appelé** (graphe d'appels de l'étape 5), toutes `longueur ÷ RATE`.
 
 ### Toutes les divisions viennent de l'écriture de la signature
 

@@ -63,3 +63,14 @@ raison = "remplissage du tampon d'aléa par le générateur du harness : longueu
 source = "hashbrown-0.17.1/src/raw.rs"
 fonction = "fallible_with_capacity"
 raison = "capacité de la table des noms d'algorithmes (12 entrées), rien de secret"
+
+# La même division avec un rustc plus ancien (1.89, 1.92) : HashMap utilise alors la copie de hashbrown
+# INCLUSE dans std, dont le DWARF donne un chemin sans nom de crate (« src/raw/mod.rs:154 »,
+# capacity_to_buckets). Pour ne pas excepter toutes les tables de hachage du monde, on exige que la
+# fonction du périmètre (englobante : RawTable<(Algorithm, String)>::reserve_rehash ou l'inverse) soit
+# une table dont le type contient frodo_kem::Algorithm.
+[[public]]
+source = "src/raw/mod.rs"
+fonction = "capacity_to_buckets"
+englobante = "frodo_kem::Algorithm"
+raison = "rustc ancien, hashbrown de std : capacité de la table des noms d'algorithmes (12 entrées), rien de secret"

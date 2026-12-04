@@ -150,6 +150,7 @@ fn executer() -> Result<usize> {
     let mut graphe = graphe::Graphe::default();
     let mut nb_objets = 0;
     let mut nb_fonctions = 0;
+    let mut nb_fonctions_perimetre = 0;
     let mut archs = BTreeSet::new();
 
     for fichier in &fichiers {
@@ -171,6 +172,7 @@ fn executer() -> Result<usize> {
                 let cle_f = cle(&f.nom_brut);
                 if fonction_dans_perimetre(&obj, f, &perimetre) {
                     graphe.marquer_perimetre(&cle_f);
+                    nb_fonctions_perimetre += 1;
                 }
                 // Capstone traduit les octets en instructions lisibles.
                 let Ok(instructions) = cs.disasm_all(&f.octets, f.adresse) else { continue };
@@ -214,6 +216,8 @@ fn executer() -> Result<usize> {
             }
         }
     }
+    // Avant toute conclusion : l'analyse a-t-elle vraiment porté sur quelque chose ?
+    verifier_couverture(nb_objets, nb_fonctions_perimetre, &config.perimetre)?;
 
     // 3. Seconde passe : le verdict de chaque division, puis le regroupement.
     //    Clé de regroupement : (architecture, fichier:ligne, catégorie, pile d'inlining).
@@ -405,16 +409,18 @@ fn site_d_appel(obj: &objet::ObjetCharge, adresse: u64) -> graphe::Site {
 
 /// L'exception qui s'applique (public), ou suspect.
 /// `appelees` : fonctions du chemin d'appels autres que celle du périmètre (vide sans chemin).
+/// `appelants` : appelants directs de la fonction englobante (graphe d'appels).
 /// La PREMIÈRE exception qui correspond donne le verdict ; toutes sont comptées dans `usages`.
 fn statut_selon_exceptions(
     config: &config::Config,
     noms_complets: &[String],
     appelees: &[String],
+    appelants: &[String],
     lieux: &[(Option<String>, Option<u32>)],
     usages: &mut [Usage],
 ) -> Statut {
     let lieux: Vec<(Option<&str>, Option<u32>)> = lieux.iter().map(|(f, l)| (f.as_deref(), *l)).collect();
-    let trouvees = config.correspondances(noms_complets, appelees, &lieux);
+    let trouvees = config.correspondances(noms_complets, appelees, appelants, &lieux);
     for &i in &trouvees {
         usages[i].cas += 1;
         if trouvees.len() == 1 {
@@ -442,8 +448,13 @@ fn verdict(
     usages: &mut [Usage],
 ) -> (Statut, Vec<(String, Statut)>) {
     let a = &occ.analyse;
+    // Les appelants directs d'une fonction, en noms complets (critère `appelants`).
+    let appelants_de = |cle: &str| -> Vec<String> {
+        graphe.appelants_directs(cle).into_iter().map(|c| noms::nom_complet(nom_de_cle(c))).collect()
+    };
     if a.dans_perimetre {
-        return (statut_selon_exceptions(config, &a.noms_complets, &[], &a.lieux, usages), Vec::new());
+        let appelants = appelants_de(&occ.cle_fonction);
+        return (statut_selon_exceptions(config, &a.noms_complets, &[], &appelants, &a.lieux, usages), Vec::new());
     }
     let chemins = if profondeur == 0 { Vec::new() } else { graphe.chemins(&occ.cle_fonction, profondeur) };
     if chemins.is_empty() {
@@ -475,7 +486,9 @@ fn verdict(
             let appelees = graphe::appelees_du_contexte(&chemin_complet, &a.noms_complets, site);
             let mut lieux = a.lieux.clone();
             lieux.extend(site.lieux.iter().cloned());
-            let statut = statut_selon_exceptions(config, &noms_complets, &appelees, &lieux, usages);
+            // Pour un chemin, la fonction « englobante » est P : ce sont ses appelants qui comptent.
+            let appelants = appelants_de(&chemin[0]);
+            let statut = statut_selon_exceptions(config, &noms_complets, &appelees, &appelants, &lieux, usages);
 
             // Affichage : P avec la ligne de l'appel dans P (étage le plus externe du site),
             // puis les fonctions appelées jusqu'à F.
@@ -616,5 +629,60 @@ fn nom_arch(arch: Architecture) -> &'static str {
         Architecture::X86_64 => "x86_64",
         Architecture::Aarch64 => "aarch64",
         _ => "autre",
+    }
+}
+
+/// Refuse de conclure quand l'analyse n'a rien couvert : « 0 suspect » ne veut alors rien dire.
+/// Ex. : mauvais dossier (rustc 1.85 range les .rlib dans deps/, pas build/), crate du périmètre
+/// mal orthographiée, ou entièrement absente du binaire.
+fn verifier_couverture(nb_objets: usize, nb_fonctions_perimetre: usize, perimetre: &[String]) -> Result<()> {
+    if nb_objets == 0 {
+        anyhow::bail!(
+            "aucun fichier objet analysé (x86_64 ou aarch64) : mauvais dossier ? \
+             Rien à conclure, « 0 suspect » serait trompeur."
+        );
+    }
+    // Périmètre vide = tout est dans le périmètre : le test ci-dessus suffit.
+    if !perimetre.is_empty() && nb_fonctions_perimetre == 0 {
+        anyhow::bail!(
+            "aucune fonction du périmètre ({}) dans les {nb_objets} objet(s) analysé(s) : \
+             nom de crate mal écrit, ou mauvais dossier ? Rien à conclure.",
+            perimetre.join(", ")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn perimetre(crates: &[&str]) -> Vec<String> {
+        crates.iter().map(|c| c.to_string()).collect()
+    }
+
+    #[test]
+    fn couverture_normale_acceptee() {
+        assert!(verifier_couverture(12, 300, &perimetre(&["ml-dsa"])).is_ok());
+    }
+
+    #[test]
+    fn aucun_objet_refuse() {
+        let e = verifier_couverture(0, 0, &perimetre(&["ml-dsa"])).unwrap_err().to_string();
+        assert!(e.contains("aucun fichier objet"), "{e}");
+    }
+
+    #[test]
+    fn perimetre_absent_refuse() {
+        let e = verifier_couverture(12, 0, &perimetre(&["ml-dsa", "subtle"])).unwrap_err().to_string();
+        assert!(e.contains("aucune fonction du périmètre"), "{e}");
+        assert!(e.contains("ml-dsa, subtle"), "le message doit rappeler le périmètre : {e}");
+    }
+
+    #[test]
+    fn sans_perimetre_seuls_les_objets_comptent() {
+        // Sans configuration, tout est dans le périmètre : il suffit d'avoir analysé quelque chose.
+        assert!(verifier_couverture(3, 0, &[]).is_ok());
+        assert!(verifier_couverture(0, 0, &[]).is_err());
     }
 }

@@ -132,7 +132,8 @@ rust-crypto/
 │   ├── exemples/fips205.toml idem pour fips205 (sans aucune exception)
 │   ├── exemples/slh-dsa.toml idem pour slh-dsa
 │   ├── exemples/libcrux.toml idem pour libcrux (ML-KEM + ML-DSA)
-│   ├── scan-matrice.sh       compile et analyse dans toutes les configurations
+│   ├── scan-matrice.sh       compile et analyse dans toutes les configurations (TOOLCHAIN=… : autre rustc)
+│   ├── test-scan-matrice.sh  vérifie scan-matrice.sh avec un autre rustc (8 contrôles)
 │   └── non-regression.sh     vérifie que l'outil détecte toujours les failles connues
 │
 ├── etape4-mlkem/          ← ÉTAPE 4 : premier passage sur une autre bibliothèque
@@ -158,7 +159,7 @@ rust-crypto/
 │   └── RESULTATS.md          ce qu'on a trouvé
 │
 ├── etape4-slhdsa/         ← ÉTAPE 4 (suite) : une autre implémentation de SLH-DSA (RustCrypto)
-│   ├── actuel/               harness pour slh-dsa 0.2.0-rc.5 (les 12 jeux de paramètres)
+│   ├── actuel/               harness pour slh-dsa 0.2.0 (les 12 jeux de paramètres)
 │   └── RESULTATS.md          ce qu'on a trouvé
 │
 ├── etape4-libcrux/        ← ÉTAPE 4 (suite) : libcrux (Cryspen), en partie vérifiée formellement
@@ -689,6 +690,58 @@ Deux pièges sont apparus en chemin :
 Les 3 nouveaux tests ont été écrits avant le code (72 au total). Les 17 harness donnent toujours les
 mêmes résultats, et les 13 contrôles de pile de hachage passent.
 
+**Cinquième chantier : plusieurs versions de rustc.** Le code machine dépend du compilateur. Jusqu'ici,
+tout était analysé avec rustc 1.100. La variable `TOOLCHAIN` choisit maintenant la version :
+
+```bash
+cd ct-scan
+TOOLCHAIN=1.92.0 bash scan-matrice.sh ../etape2-mldsa/vuln exemples/ml-dsa.toml
+TOOLCHAIN=1.89.0 bash non-regression.sh
+```
+
+Quatre compilateurs ont été testés : 1.100 (par défaut), 1.89, la plus ancienne qui compile les
+crates actuelles (aes 0.9 l'exige), 1.92 et nightly (1.102). Le premier essai a montré que l'outillage
+lui-même n'était pas prêt. Trois pièges, chacun corrigé avec un test écrit avant (`test-scan-matrice.sh`,
+8 contrôles) :
+- **un « 0 suspect » vide.** Avec l'ancien Cargo, les `.rlib` sont rangées ailleurs : scan-matrice
+  analysait 0 fichier et affichait « 0 suspect ». ct-scan refuse maintenant de conclure (code 2) s'il
+  n'a vu aucun objet ou aucune fonction du périmètre ;
+- **des compilations périmées.** Le dossier de compilation garde les anciennes `.rlib`. scan-matrice
+  analyse maintenant **exactement** celles que Cargo vient de produire (`--message-format=json`) ;
+- **des noms tronqués.** Jusqu'à rustc 1.92, les symboles perdent leurs paramètres génériques (ancien
+  schéma de noms) : l'exception `ChunksExactMut<u8>` ne s'appliquait plus. scan-matrice force le schéma
+  **v0** pour toutes les versions.
+
+Ensuite, il restait 5 harness en échec sous 1.89 / 1.92, et 1 sous nightly. **Aucune vraie faille** : à
+chaque fois, le compilateur range autrement les mêmes divisions publiques, ce qu'on a vérifié dans le code
+machine :
+- crypto-bigint : `Chunks<u8>::size` n'est plus inlinée dans `Zip::new` (même conversion octets → mots) ;
+- frodo-kem : `HashMap` utilise la copie de hashbrown **incluse dans std** (même calcul de capacité,
+  autre fichier) ;
+- fips204 0.5.0 : une borne de boucle de `sig_decode` (longueur de la signature ÷ taille d'un bloc), que
+  1.100 savait éviter ;
+- fips203 0.1.2 (nightly), fips204, crypto-bigint, slh-dsa (ARM `-Oz`) : les divisions sortent dans des
+  `OUTLINED_FUNCTION_n` **dont le numéro change** d'un compilateur à l'autre.
+
+Pour ce dernier cas, on a ajouté le critère **`appelants`** : **tous** les appelants directs de la
+fonction (lus dans le graphe d'appels) doivent correspondre. `englobante = "OUTLINED_FUNCTION_"` +
+`appelants = "fips203::k_pke::k_pke_decrypt::"` veut dire « tout bout de code partagé appelé
+**seulement** par k_pke_decrypt ». Un seul autre appelant suffit à refuser l'exception. Ce que l'on
+vérifiait à la main avec `llvm-objdump`, le graphe le sait déjà. 5 tests de plus, écrits avant le code
+(81 au total).
+
+Résultat : **0 échec avec les 4 compilateurs**. Les failles historiques sont trouvées par tous, et les
+versions actuelles sont propres. Seule exception : libcrux est **ignoré** sous 1.89 / 1.92, car sa
+dépendance `libcrux-platform` 0.0.4 ne compile pas avec ces versions (elle appelle `__cpuid` sans
+`unsafe`, et ne déclare aucune version minimale de Rust).
+
+**slh-dsa `master` touche-t-il à l'arithmétique ?** Non. Le dernier commit (69d25bc, « slh-dsa v0.2.0 »)
+ne change que le hachage : sha3 0.11 est remplacé par la crate `shake` 0.1, la pile d'ml-kem et de
+hqc-kem. crypto-bigint n'y sert qu'aux tests. slh-dsa 0.2.0 étant publiée, le harness y est passé :
+mêmes signatures que fips205 sur les 12 jeux, et 0 suspect sur les 4 compilateurs. Les 3 exceptions
+numérotées (`OUTLINED_FUNCTION_4`, `_0`, `_14`) sont remplacées par une seule exception `appelants =
+"::write_to"`.
+
 ---
 
 ## 6. Résultats obtenus
@@ -762,6 +815,8 @@ Analyse de `slh-dsa` 0.2.0-rc.5 (RustCrypto) : sans exception, 0 / 0 / 32 suspec
 / Oz) et 6 / 0 / 10 sur ARM, **tous** dans l'écriture de la signature en octets (`write_to` :
 longueur ÷ taille de bloc). Avec les 6 exceptions vérifiées : **0 suspect**. Les deux
 implémentations de SLH-DSA (fips205 et slh-dsa) donnent la même signature sur les 12 jeux.
+Depuis l'étape 5, le harness analyse **0.2.0** (hachage par la crate `shake`, arithmétique inchangée) :
+0 suspect avec 6 exceptions, sur les 4 compilateurs.
 
 Analyse de `libcrux` 0.0.12 (ML-KEM + ML-DSA, chemins portable et AVX2 / NEON), nombre de suspects
 x86 / ARM :
@@ -782,7 +837,7 @@ Analyse de `crypto-bigint` (nombre de suspects, x86 / ARM) :
 |---|:-:|:-:|:-:|
 | **0.5.5** (témoin) | 1 / 1 : `mul_mod.rs:16` (`__umodti3`) | 2 / 2 (même ligne) | 2 / 2 : + `shl.rs:86` (`div`) |
 | **0.7.11** sans exception | 26 / 24 | 15 / 15 | 19 / 19 |
-| **0.7.11** avec les 7 exceptions vérifiées | 0 | 0 | 0 |
+| **0.7.11** avec les 7 exceptions vérifiées (10 pour couvrir aussi rustc 1.89 / 1.92) | 0 | 0 | 0 |
 
 Les divisions de la 0.7.11 sont dans des fonctions `_vartime` (racine carrée, conversion en chaîne),
 ou portent sur une **taille** (nombre de bits, longueur en octets). Les deux fautes de la 0.5.5 ont
@@ -821,7 +876,7 @@ Analyse de `frodo-kem` (12 variantes, nombre de suspects x86 / ARM) :
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD), `hqc-kem` ✅, `frodo-kem` ✅ (0.1.0 + dépôt) (+ 4 témoins historiques en non-régression) | ✅ |
-| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅ ; reste plusieurs versions de rustc, et vérifier si slh-dsa `master` touche à l'arithmétique | 🔶 |
+| 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅, 4 versions de rustc (1.89, 1.92, 1.100, nightly) + critère `appelants` ✅, slh-dsa `master` (hachage seulement) → 0.2.0 ✅ | ✅ |
 | 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 

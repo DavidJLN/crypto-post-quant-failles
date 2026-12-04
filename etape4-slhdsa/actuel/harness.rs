@@ -1,4 +1,5 @@
-//! Harness slh-dsa 0.2.0-rc.5 (implémentation de SLH-DSA par RustCrypto).
+//! Harness slh-dsa 0.2.0 (implémentation de SLH-DSA par RustCrypto ; d'abord écrit pour 0.2.0-rc.5,
+//! les tests passent sans changement avec 0.2.0).
 //!
 //! Mêmes entrées, même découpage de la graine que le harness fips205 (../../etape4-fips205/actuel),
 //! pour comparer directement les deux implémentations du même standard. Les fonctions exportées

@@ -13,7 +13,7 @@ path = "harness.rs"
 [dependencies]
 # Sans « alloc » (ni pkcs8) : on ne veut analyser que la signature elle-même. Les 12 jeux de
 # paramètres sont toujours disponibles (ce sont des types, pas des features).
-slh-dsa = { version = "=0.2.0-rc.5", default-features = false }
+slh-dsa = { version = "=0.2.0", default-features = false }
 
 [dev-dependencies]
 # Référence INDÉPENDANTE (IntegrityChain), déjà recoupée avec slh-dsa à l'étape fips205, cette

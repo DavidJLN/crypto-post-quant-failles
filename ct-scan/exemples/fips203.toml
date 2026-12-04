@@ -71,6 +71,31 @@ raison = """0.1.2, -Oz : `for i in 0..K` du contrôle de module de ek (ml_kem_en
 à core/src/iter/range.rs (Range::next, inlinée) ; l'exception s'applique grâce à l'étage de ml_kem_encaps,
 dont la ligne est 62. ek est la clé publique"""
 
+# Les mêmes divisions ÷ 384 avec rustc nightly (1.102) : sorties dans des fonctions partagées OUTLINED,
+# sans ligne, donc les exceptions par ligne ci-dessus ne s'appliquent plus. Critère `appelants` : TOUS
+# les appelants directs. Vérifié avec llvm-objdump (nightly, aarch64 -Oz), corps et appelants :
+#   - `mov #384 ; udiv x10, x28, x9 ; madd …`  ← k_pke_encrypt::<2>, <3>, <4> (OUTLINED_FUNCTION_15)
+#   - `mov #384 ; udiv x9, x23, x8`             ← k_pke_decrypt::<2>, <3>, <4> (OUTLINED_FUNCTION_24)
+#   - `mov #384 ; udiv x8, x20, x8 ; ×3 ; <<7`  ← ml_kem_encaps::<2>, <3>, <4> (OUTLINED_FUNCTION_44)
+# Limite : une AUTRE division sortie de ces fonctions serait aussi exceptée ; d'où `source` épinglé à 0.1.2.
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+englobante = "OUTLINED_FUNCTION_"
+appelants = "fips203::k_pke::k_pke_encrypt::"
+raison = "nightly -Oz : longueur de ek ÷ 384 (boucle de décodage, k_pke.rs:134) sortie dans une fonction partagée"
+
+[[public]]
+source = "fips203-0.1.2/src/k_pke.rs"
+englobante = "OUTLINED_FUNCTION_"
+appelants = "fips203::k_pke::k_pke_decrypt::"
+raison = "nightly -Oz : longueur de dk ÷ 384 (boucle de décodage, k_pke.rs:262 ; seule la LONGUEUR) sortie dans une fonction partagée"
+
+[[public]]
+source = "fips203-0.1.2/src/ml_kem.rs"
+englobante = "OUTLINED_FUNCTION_"
+appelants = "fips203::ml_kem::ml_kem_encaps::"
+raison = "nightly -Oz : longueur de ek ÷ 384 (contrôle de module, ml_kem.rs:62 ; clé publique) sortie dans une fonction partagée"
+
 [[public]]
 source = "fips203-0.1.2/src/k_pke.rs"
 fonction = "OUTLINED_FUNCTION_14"

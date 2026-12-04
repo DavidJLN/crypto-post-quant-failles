@@ -35,10 +35,34 @@
 #        0.7.11 : version actuelle                  -> rien ne doit être trouvé (7 exceptions vérifiées)
 #
 # Usage (depuis WSL) : bash non-regression.sh
+#        TOOLCHAIN=1.89.0 bash non-regression.sh     (avec un autre rustc, voir scan-matrice.sh)
+#
+# Avec TOOLCHAIN, un harness qui ne COMPILE pas avec ce rustc (version minimale de Rust d'une crate,
+# ou crate qui ne compile plus avec un rustc ancien) est IGNORÉ, avec la raison, et non en échec : on
+# ne peut rien conclure sur un code qui n'existe pas. Sans TOOLCHAIN, ne pas compiler est un échec.
 
 ICI="$(cd "$(dirname "$0")" && pwd)"
 RACINE="$ICI/.."
 echec=0
+ignores=0
+
+# scanner <harness> <config> : remplit `sortie` (avec les erreurs de compilation) et `code`.
+scanner() {
+  sortie=$(bash "$ICI/scan-matrice.sh" "$RACINE/$1" "$ICI/$2" 2>&1)
+  code=$?
+}
+
+# ignore_si_non_compile <harness> : vrai (0) si le harness a été ignoré.
+ignore_si_non_compile() {
+  [ -n "${TOOLCHAIN:-}" ] && [ "$code" -eq 2 ] || return 1
+  local raison
+  raison=$(grep -oE '[a-z0-9_-]+@[0-9][^ ]* requires rustc [0-9.]+' <<<"$sortie" | sort -u | head -1)
+  [ -z "$raison" ] && raison=$(grep -oE 'could not compile `[^`]+`' <<<"$sortie" | sort -u | head -1)
+  [ -z "$raison" ] && return 1   # code 2 pour une AUTRE raison (ex. rien analysé) : vrai échec
+  echo "IGNORÉ $1 : ne compile pas avec rustc $TOOLCHAIN ($raison)"
+  ignores=$((ignores + 1))
+  return 0
+}
 
 # Les deux failles n'apparaissent qu'à opt-level=z avec rustc 1.100 (à O3, LLVM remplace la
 # division par une constante par une multiplication). On teste les deux architectures.
@@ -52,8 +76,8 @@ export OPTS=z
 doit_trouver() {
   local harness=$1 config=$2 motif=$3 attendus=${4:-}
   local sortie code autres filtre
-  sortie=$(bash "$ICI/scan-matrice.sh" "$RACINE/$harness" "$ICI/$config")
-  code=$?
+  scanner "$harness" "$config"
+  ignore_si_non_compile "$harness" && return
   if [ $code -eq 1 ] && grep -q "^\[SUSPECT\].*$motif" <<<"$sortie"; then
     echo "OK     $harness : faille détectée ($motif)"
   else
@@ -74,9 +98,12 @@ doit_trouver() {
 #   affichés pour information) : on vérifie seulement que la faille PRÉCISE a été corrigée.
 doit_disparaitre() {
   local harness=$1 config=$2 motif=$3
-  local sortie restants
-  sortie=$(bash "$ICI/scan-matrice.sh" "$RACINE/$harness" "$ICI/$config")
-  if grep -q "^\[SUSPECT\].*$motif" <<<"$sortie"; then
+  local sortie code restants
+  scanner "$harness" "$config"
+  ignore_si_non_compile "$harness" && return
+  if [ $code -eq 2 ]; then
+    echo "ÉCHEC  $harness : code 2"; grep -E '^erreur|^error' <<<"$sortie" | head -3; echec=1
+  elif grep -q "^\[SUSPECT\].*$motif" <<<"$sortie"; then
     echo "ÉCHEC  $harness : la faille est toujours là ($motif)"; echec=1
   else
     restants=$(grep -c "^\[SUSPECT\]" <<<"$sortie")
@@ -88,12 +115,12 @@ doit_disparaitre() {
 doit_etre_propre() {
   local harness=$1 config=$2
   local sortie code
-  sortie=$(bash "$ICI/scan-matrice.sh" "$RACINE/$harness" "$ICI/$config")
-  code=$?
+  scanner "$harness" "$config"
+  ignore_si_non_compile "$harness" && return
   if [ $code -eq 0 ]; then
     echo "OK     $harness : aucun suspect"
   else
-    echo "ÉCHEC  $harness : code $code"; grep "^\[SUSPECT\]" <<<"$sortie"; echec=1
+    echo "ÉCHEC  $harness : code $code"; grep -E '^\[SUSPECT\]|^erreur|^error' <<<"$sortie" | head -20; echec=1
   fi
 }
 
@@ -148,8 +175,10 @@ doit_etre_propre etape4-fips203/actuel           exemples/fips203.toml
 # En 0.1.1, decompose et mod_pm sont corrigés ; restent `b % 5` (`_vt`, corrigé en 0.2.0) et
 # `(Q-1)/(2γ2)` dans sign_finish : exceptée par ligne sur x86 (ml_dsa.rs:175) ; sur ARM le compilateur
 # la sort de la boucle et le DWARF donne une autre ligne, qu'on ne peut pas excepter sans risque.
+# rem_euclid est dans core/src/num/int_macros.rs, à une ligne qui CHANGE avec la version de rustc
+# (3059 en 1.85, 3156 en 1.92, 3257 en 1.100, 3366 en 1.102) : on ne donne pas la ligne.
 doit_trouver     etape4-fips204/historique/vuln  exemples/fips204.toml "fips204-0.1.0/src/high_low.rs:43" \
-                 "fips204-0.1.0/src/\|core/src/num/int_macros.rs:3257"
+                 "fips204-0.1.0/src/\|core/src/num/int_macros.rs:"
 doit_disparaitre etape4-fips204/historique/fixed exemples/fips204.toml "fips204-0.1.1/src/high_low.rs\|fips204-0.1.1/src/helpers.rs"
 doit_etre_propre etape4-fips204/actuel           exemples/fips204.toml
 
@@ -216,9 +245,10 @@ pile_de_hachage  etape4-fips204/historique/vuln  "$ANCIENNE"
 pile_de_hachage  etape4-fips204/historique/fixed "$ANCIENNE"
 pile_de_hachage  etape4-fips204/actuel           "$ANCIENNE"
 pile_de_hachage  etape4-fips205/actuel           "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 sha3-0.11.0"
-pile_de_hachage  etape4-slhdsa/actuel            "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 sha3-0.11.0"
+pile_de_hachage  etape4-slhdsa/actuel            "$ANCIENNE block-buffer-0.12.1 digest-0.11.3 hmac-0.13.0 hybrid-array-0.4.15 keccak-0.2.2 sha2-0.10.9 sha2-0.11.3 shake-0.1.0 sponge-cursor-0.1.0"
 pile_de_hachage  etape4-libcrux/actuel           "$ANCIENNE libcrux-sha3-0.0.12"
 pile_de_hachage  etape4-frodo/actuel             "block-buffer-0.12.1 digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.11.0"
 pile_de_hachage  etape4-frodo/dev                "block-buffer-0.12.1 digest-0.11.3 hybrid-array-0.4.15 keccak-0.2.2 sha3-0.12.0 shake-0.1.0 sponge-cursor-0.1.0"
 
+[ $ignores -gt 0 ] && echo "($ignores harness ignoré(s) : ne compilent pas avec rustc $TOOLCHAIN)"
 exit $echec

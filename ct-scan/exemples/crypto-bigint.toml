@@ -64,3 +64,32 @@ englobante = "Chunks<u8>, core::slice::iter::IterMut<crypto_bigint::limb::Limb>>
 raison = """Zip<Chunks<u8> ou RChunks<u8>, IterMut<Limb>>::new : nombre de morceaux = longueur.div_ceil(Limb::BYTES),
 pour lire des octets en mots (encoding.rs:339 rchunks, :361 chunks ; from_be/le_slice). Seule la LONGUEUR de
 l'entrée est divisée"""
+
+# La même conversion octets → mots, compilée par un rustc plus ancien (1.89, 1.92) : le calcul du nombre
+# de morceaux n'est plus inliné dans Zip::new, il reste dans <Chunks<u8> / RChunks<u8> as
+# TrustedRandomAccessNoCoerce>::size (core/src/slice/iter.rs), APPELÉE par Zip<…, IterMut<Limb>>::new
+# (zip.rs:300). Zip::new est dans le périmètre (paramètre Limb) : c'est la fonction P du chemin d'appels,
+# donc l'`englobante` (comme si size était inlinée dedans). Le motif couvre Chunks et RChunks.
+[[public]]
+source = "core/src/slice/iter.rs"
+englobante = "Chunks<u8>, core::slice::iter::IterMut<crypto_bigint::limb::Limb>>"
+raison = """rustc ancien : <Chunks/RChunks<u8>>::size appelée par Zip<…, IterMut<Limb>>::new, longueur ÷ Limb::BYTES
+(lecture d'octets en mots, voir l'exception précédente). Seule la LONGUEUR de l'entrée est divisée"""
+
+# aarch64 -Oz : bouts de code partagés « OUTLINED_FUNCTION_N », sans nom ni ligne. Leur NUMÉRO change avec
+# rustc, pas leurs appelants : le critère `appelants` exige que TOUS les appelants directs (graphe d'appels,
+# même objet .o) correspondent. Vérifié avec llvm-objdump, rustc 1.89 :
+#   - OUTLINED_FUNCTION_4 : `mov w8, #64 ; udiv w22, w8, w27` = 64 ÷ bits par chiffre (base publique) ;
+#     appelants : radix_decode_str_aligned_digits::<VecDecodeByLimb> et ::<SliceDecodeByLimb> ;
+#   - OUTLINED_FUNCTION_7 : `udiv w16, w16, w15` ; seul appelant : Uint<1>::floor_sqrt_assign_vartime.
+[[public]]
+englobante = "OUTLINED_FUNCTION_"
+appelants = "radix_decode_str"
+raison = """aarch64 -Oz : division partagée appelée seulement par radix_decode_str_* (conversion depuis une chaîne,
+base publique ; mêmes fonctions que l'exception radix_ ci-dessus)"""
+
+[[public]]
+englobante = "OUTLINED_FUNCTION_"
+appelants = "_vartime"
+raison = """aarch64 -Oz : division partagée appelée seulement par des fonctions _vartime (vu : floor_sqrt_assign_vartime,
+racine carrée à temps variable, voir les exceptions _vartime et sqrt_rem_normalized::<true>)"""

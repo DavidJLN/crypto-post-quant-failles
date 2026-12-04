@@ -74,13 +74,30 @@ raison = """encodings.rs:347 (0.5.0) : `(Q - 1) / (2 * gamma2) - 1`. Dividende =
 diviseur = gamma2, paramètre PUBLIC du jeu ML-DSA-44/65/87 (passé en argument, pas en const générique :
 d'où une vraie idiv à tous les niveaux d'optimisation). Les coefficients secrets w1 ne sont jamais divisés"""
 
+# aarch64 -Oz : la même division (encodings.rs:347) sortie par le compilateur dans une fonction partagée
+# sans nom ni ligne. Corps vérifié avec llvm-objdump : `mov w9, #8380416 (Q-1) ; sdiv w8, w9, w8 ;
+# sub w22, w8, #1 ; b bit_length`. Son NUMÉRO change avec la version de rustc (OUTLINED_FUNCTION_5 en
+# 1.100, OUTLINED_FUNCTION_4 en 1.92) : l'exception visait d'abord le numéro, elle vise maintenant toute
+# fonction partagée tirée de encodings.rs 0.5.0. Justifié par l'inventaire du fichier (hors tests) : la
+# seule division écrite est la ligne 347 ((Q-1)/(2·γ2), γ2 public) ; les autres sont des bornes de
+# boucle calculées par le compilateur sur des longueurs (exception suivante). Épinglé à 0.5.0 : une autre
+# version devra être relue.
 [[public]]
 source = "fips204-0.5.0/src/encodings.rs"
-fonction = "OUTLINED_FUNCTION_5"
-raison = """aarch64 -Oz : la même division (encodings.rs:347) sortie par le compilateur dans une fonction
-partagée. Vérifié avec llvm-objdump : corps = `mov w9, #8380416 (Q-1) ; sdiv w8, w9, w8 ; sub w22, w8, #1`,
-seuls appelants = w1_encode::<4>, <6>, <8>. Le numéro peut changer avec une autre version de rustc :
-si cette exception ne s'applique plus, refaire la vérification"""
+englobante = "OUTLINED_FUNCTION_"
+raison = """aarch64 -Oz : (Q-1)/(2·γ2) sortie dans une fonction partagée (vérifié : mov #8380416 ; sdiv par 2·γ2 ; b bit_length).
+Toutes les divisions de encodings.rs 0.5.0 portent sur Q, γ2 (publics) ou des longueurs"""
+
+# sig_decode (encodings.rs:326), rustc 1.89 et 1.92 : `for i in 0..L { … &sigma[start + i*step..start + (i+1)*step] }`.
+# Le compilateur calcule une fois combien de tranches de `step` octets tiennent dans la signature,
+# pour le contrôle de bornes. Vérifié (x86 -Oz, 1.92) : `movw $0x954, %ax ; divw %bp` : 0x954 = 2388 =
+# SIG_LEN − λ/4 (constante), bp = step = 32·(bitlen(γ1−1)+1), γ1 paramètre public. En plus, la
+# signature décodée est elle-même publique (vérification).
+[[public]]
+source = "fips204-0.5.0/src/encodings.rs"
+fonction = "sig_decode"
+lignes = [326]
+raison = "borne de boucle de sig_decode : (SIG_LEN − λ/4) ÷ step, step dérivé de γ1 (public) ; la signature est publique"
 
 [[public]]
 source = "block-buffer-0.10.4/"

@@ -72,6 +72,15 @@ impl Graphe {
             .map_or(&[], |sites| sites.as_slice())
     }
 
+    /// Les fonctions (clés) qui appellent DIRECTEMENT `appelee`, triées.
+    pub fn appelants_directs(&self, appelee: &str) -> Vec<&str> {
+        // Les clés d'une BTreeMap sont déjà triées.
+        self.appelants
+            .get(appelee)
+            .map(|a| a.keys().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
     /// Pour un chemin [P, H, …, F] : les sites d'appel des fonctions INTERMÉDIAIRES (H → …, … → F),
     /// mis bout à bout, du plus proche de F au plus proche de P. Ce sont les étages que le DWARF
     /// aurait donnés si ces fonctions avaient été inlinées : leur fichier (ex.
@@ -328,6 +337,17 @@ mod tests {
     }
 
     /// Les sites d'appel sont gardés (plusieurs appels de P vers F = plusieurs sites).
+    /// Les appelants DIRECTS d'une fonction (critère `appelants` des exceptions), dans un ordre fixe.
+    #[test]
+    fn appelants_directs_tries() {
+        let g = graphe(&[("B", "F"), ("A", "F"), ("A", "G"), ("C", "A")], &[]);
+        assert_eq!(g.appelants_directs("F"), vec!["A", "B"]);
+        // Seulement les directs : C appelle A, pas F.
+        assert_eq!(g.appelants_directs("A"), vec!["C"]);
+        assert!(g.appelants_directs("C").is_empty());
+        assert!(g.appelants_directs("inconnue").is_empty());
+    }
+
     #[test]
     fn sites_d_appel() {
         let mut g = Graphe::default();

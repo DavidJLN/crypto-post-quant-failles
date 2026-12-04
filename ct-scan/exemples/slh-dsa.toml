@@ -1,6 +1,6 @@
-# Configuration de ct-scan pour slh-dsa (RustCrypto, SLH-DSA / FIPS 205), version 0.2.0-rc.5.
+# Configuration de ct-scan pour slh-dsa (RustCrypto, SLH-DSA / FIPS 205), version 0.2.0.
 #
-# Périmètre : slh-dsa seule. Ses dépendances sont du hachage (sha2, sha3, hmac, digest), hors
+# Périmètre : slh-dsa seule. Ses dépendances sont du hachage (sha2, shake, hmac, digest), hors
 # périmètre comme pour fips205, et hybrid-array (des tableaux de taille fixée par un type :
 # aucune arithmétique sur les données).
 #
@@ -16,27 +16,20 @@ perimetre = ["slh-dsa"]
 # zip sont les SEULS de slh-dsa (grep sur src/, hors tests) ; aucune instruction de division dans le
 # reste du code. Seulement à -Oz, plus 6 cas à O3 sur ARM (Zip::new).
 
-# Fonctions de hachage APPELÉES par slh-dsa (graphe d'appels, étape 5) : SHAKE256 (sha3), via
-# Update::update / chain et ExtendableOutput::finalize_xof_into. Divisions : hybrid-array lib.rs:337-339
-# et 360-362 (`buf.len() / U::USIZE`, découpage du tampon en blocs) et uint_macros.rs (div_ceil).
-# Seule la LONGUEUR est divisée par la taille de bloc (136) ; elle est fixée par le jeu de paramètres
+# Fonctions de hachage APPELÉES par slh-dsa (graphe d'appels, étape 5) : SHAKE256, via Update::update /
+# chain et ExtendableOutput::finalize_xof_into. slh-dsa 0.2.0 passe de sha3 0.11.0 à la crate `shake`
+# 0.1.0 (sur sponge-cursor 0.1.0 et keccak 0.2.2), la pile d'ml-kem 0.3.4, de hqc-kem et de frodo-kem
+# 0.2.0. Divisions : sponge-cursor lib.rs:122 (`chunks_exact` à l'absorption) et 210
+# (`chunks_exact_mut(RATE)` à la lecture), core slice/iter.rs (Zip / ChunksExact::size) : longueur de
+# l'entrée ou de la sortie ÷ RATE (136) ou ÷ 8. Ces longueurs sont fixées par le jeu de paramètres
 # (N, taille d'adresse) ou c'est celle du message (public).
-# Épinglée à la version de sha3 (`source` = « crate-version/ ») ; les versions de toute la pile
-# (hybrid-array, block-buffer, keccak, digest) sont contrôlées dans les Cargo.lock par
-# non-regression.sh (`pile_de_hachage`). Si une version change, relire le nouveau code avant de mettre
-# à jour la version ici et dans non-regression.sh.
+# Épinglée à la version de shake (`source` = « crate-version/ ») ; les versions de toute la pile sont
+# contrôlées dans les Cargo.lock par non-regression.sh (`pile_de_hachage`). Si une version change,
+# relire le nouveau code avant de mettre à jour la version ici et dans non-regression.sh.
 [[public]]
-appelee = "sha3::"
-source = "sha3-0.11.0/"
-raison = "SHAKE256 (sha3 0.11.0) appelée par slh-dsa : longueur de l'entrée ou de la sortie ÷ taille de bloc, jamais le contenu"
-
-# Une partie des chemins (Shake256::update / chain, finalize_xof_into) ne passe par aucun fichier de
-# sha3 : Shake256 délègue tout à block-buffer 0.12.1, qui découpe le tampon avec hybrid-array
-# (lib.rs:337-339, 360-362 : `buf.len() / U::USIZE`). On épingle donc aussi block-buffer.
-[[public]]
-appelee = "sha3::"
-source = "block-buffer-0.12.1/"
-raison = "block-buffer 0.12.1 sous SHAKE256 (sha3), découpage en blocs par hybrid-array : longueur ÷ taille de bloc, jamais le contenu"
+appelee = "shake::"
+source = "shake-0.1.0/"
+raison = "SHAKE256 (shake 0.1.0) appelée par slh-dsa : longueur de l'entrée ou de la sortie ÷ RATE ou ÷ 8, jamais le contenu"
 
 [[public]]
 source = "core/src/"
@@ -58,22 +51,28 @@ raison = """Iter<XmssSig / Array>::size, appelé par Zip (donc seulement depuis 
 taille d'un élément. Différence de deux POINTEURS, pas une donnée ; division réelle parce que la
 taille d'un XmssSig n'est pas une puissance de 2"""
 
-# aarch64 -Oz : le compilateur sort ces mêmes divisions dans des fonctions partagées sans nom.
-# Vérifié avec llvm-objdump (appelants cherchés DANS LE MÊME OBJET .o, la numérotation recommençant
-# dans chacun). Les numéros peuvent changer avec une autre version de rustc : si une de ces
-# exceptions ne s'applique plus, refaire la vérification.
-
+# aarch64 -Oz : le compilateur sort ces mêmes divisions dans des fonctions partagées sans nom
+# (OUTLINED_FUNCTION_N). Leur NUMÉRO change avec rustc (en 0.2.0-rc.5 : fors _4, hypertree _0, xmss _14
+# sous 1.100, autres numéros sous 1.89 / 1.92) : on vise donc leurs APPELANTS. Critère `appelants` :
+# TOUS les appelants directs (graphe d'appels, même objet .o) doivent être des write_to. Vérifié avec
+# llvm-objdump (0.2.0, rustc 1.100, ARM -Oz), corps et appelants :
+#   - fors.rs : `mov w8, #24 ; udiv x24, x2, x8` (longueur ÷ N = 24) ← ForsMTSig::write_to (2 jeux Shake 192) ;
+#   - hypertree.rs : `udiv x8, x2, x20 ; mul x8, x8, x20 ; sub …` (calcul de chunks_exact_mut)
+#     ← HypertreeSig::write_to (12 jeux).
+# Épinglé aux fichiers de slh-dsa 0.2.0 : une autre version devra être relue.
 [[public]]
-source = "slh-dsa-0.2.0-rc.5/src/fors.rs"
-fonction = "OUTLINED_FUNCTION_4"
-raison = "Corps : `mov w8, #24 ; udiv x24, x2, x8` (longueur ÷ N = 24). Seuls appelants : ForsMTSig::write_to (Shake 192s / 192f)"
+source = "slh-dsa-0.2.0/src/"
+englobante = "OUTLINED_FUNCTION_"
+appelants = "::write_to"
+raison = """aarch64 -Oz : division partagée appelée seulement par des write_to (écriture de la signature) :
+longueur du tampon ÷ taille d'un bloc de la signature, jamais son contenu"""
 
+# rustc 1.89 / 1.92, aarch64 -Oz : Iter<XmssSig / Array>::size (exception « TrustedRandomAccessNoCoerce »
+# ci-dessus) sort sa division dans une fonction partagée HORS périmètre, sans ligne : il ne reste que le
+# site d'appel, core/src/iter/adapters/zip.rs:591, d'où un autre fichier. Vérifié avec llvm-objdump (1.92) :
+# corps `sub x9, x9, x10 ; udiv x0, x9, x8` = (fin − début) ÷ taille d'un élément ; seuls appelants :
+# <Iter<XmssSig<…>> / Iter<Array<u8, …>> as TrustedRandomAccessNoCoerce>::size.
 [[public]]
-source = "slh-dsa-0.2.0-rc.5/src/hypertree.rs"
-fonction = "OUTLINED_FUNCTION_0"
-raison = "Corps : `udiv x8, x2, x20 ; mul x8, x8, x20 ; sub …` = calcul de chunks_exact_mut. Seuls appelants : HypertreeSig::write_to"
-
-[[public]]
-source = "slh-dsa-0.2.0-rc.5/src/xmss.rs"
-fonction = "OUTLINED_FUNCTION_14"
-raison = "Corps : `mov w8, #24 ; udiv x9, x21, x8` (longueur ÷ N = 24). Seuls appelants : XmssSig::write_to (jeux 192)"
+source = "core/src/iter/adapters/zip.rs"
+fonction = "TrustedRandomAccessNoCoerce"
+raison = "Iter<XmssSig / Array>::size, rustc ancien, division sortie dans une fonction partagée : (fin − début) ÷ taille d'un élément"
