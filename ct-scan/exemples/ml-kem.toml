@@ -9,20 +9,72 @@ perimetre = ["ml-kem", "module-lattice", "ctutils"]
 # Exceptions : ajoutées une par une, APRÈS avoir vérifié à la main que la division
 # ne porte que sur des données publiques.
 #
-# Vérification faite sur ml-kem 0.3.4 + module-lattice 0.2.4 : `grep -rn "chunks"` ne trouve que
-# 3 sites d'appel. À REFAIRE à chaque changement de version : le compilateur n'inline pas
-# `Chunks::size` dans l'appelant, donc la pile d'inlining ne montre pas QUI découpe le tableau.
+# --- Découpage de tranches : chunks() / chunks_exact() -----------------------------------------
+# Nombre de blocs = LONGUEUR de la tranche ÷ taille de bloc (core slice/iter.rs, et div_ceil de
+# uint_macros.rs appelée depuis iter.rs). Seule la longueur est divisée, jamais le contenu.
+# `grep -rn chunks` (hors commentaires) ne trouve que ces sites, tous à longueur fixée par FIPS 203 :
+#   - ml-kem 0.1.x encode.rs:23-24, 48-49 (byte_encode / byte_decode : 256 coefficients ÷ pas typenum) ;
+#   - module-lattice 0.2.4 encoding.rs:97-98, 122-123 (les mêmes, sortis de ml-kem en 0.3) ;
+#   - ml-kem 0.3.4 algebra.rs:60 et master algebra.rs:66 (rej_uniform : tampon SHAKE ÷ 3, dérivé de
+#     rho qui est public) ;
+#   - master algebra.rs:115 (sample_poly_cbd : `B.chunks_exact(eta).zip(f.chunks_exact_mut(4))` ; les
+#     octets de B sont secrets, sortie de PRF, mais seule sa longueur 64·η est divisée ; vérifié avec
+#     llvm-objdump le 3 décembre). montgomery.rs (master) : tailles puissances de 2, aucune division.
+#
+# Une exception PAR FONCTION, et non plus une seule sur le fichier : avant le 4 décembre 2026, une
+# exception `source = "core/src/slice/iter.rs"` seule couvrait aussi les fonctions de hachage (qui
+# découpent leurs tampons de la même façon) et masquait les exceptions épinglées plus bas. Un NOUVEAU
+# site de chunks dans ml-kem ou module-lattice redevient suspect : le relire, puis l'ajouter ici.
+# À revérifier à chaque nouvelle version (`grep -rn chunks src/`).
 
 [[public]]
 source = "core/src/slice/iter.rs"
-raison = """chunks()/chunks_exact() : nombre de blocs = longueur ÷ taille de bloc, deux tailles fixes.
-Sites : module-lattice encoding.rs:97-98 et 122-123 (byte_encode/byte_decode, 256 coefficients ÷ pas typenum) ;
-ml-kem algebra.rs:60 (rej_uniform, longueur du tampon SHAKE ÷ 3, tampon dérivé de rho qui est public).
-Revérifié sur master b26db85 (3 décembre 2026) : mêmes sites (rej_uniform passe en algebra.rs:66), plus
-sample_poly_cbd algebra.rs:115 (`bytes.chunks_exact(…).zip(coeffs.chunks_exact_mut(…))`, -Os/-Oz) : le
-compilateur garde Zip / ChunksExactMut<i16>::size à part (vu grâce au graphe d'appels le 4 décembre ;
-vérifié à la main le 3 décembre avec llvm-objdump : longueur ÷ taille de bloc). Les octets découpés
-sont secrets (sortie de PRF), mais seule la LONGUEUR de la tranche est divisée."""
+fonction = "module_lattice::encoding::byte_"
+raison = "byte_encode / byte_decode (module-lattice encoding.rs:97-98, 122-123) : 256 coefficients ÷ pas typenum, longueurs fixes"
+
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "ml_kem::algebra::rej_uniform"
+raison = "rej_uniform (algebra.rs:60, master :66) : longueur du tampon SHAKE ÷ 3, tampon dérivé de rho (public)"
+
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "ml_kem::algebra::sample_poly_cbd"
+raison = "sample_poly_cbd (master algebra.rs:115) : longueur 64·η de B ÷ η et longueur de f ÷ 4 ; le contenu de B (secret) n'est pas divisé"
+
+# Le compilateur garde à part (sans les inliner) les fonctions de core génériques sur le type des
+# coefficients : Chunks<…>::size, Zip<Chunks<…>, ChunksMut<u8>>::new… La pile d'inlining ne montre
+# alors pas qui découpe ; mais le TYPE suffit : seuls byte_encode / byte_decode découpent des
+# tranches de coefficients (voir la liste ci-dessus). FieldElement en ml-kem 0.1.x, Elem<BaseField>
+# de module-lattice ensuite.
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "slice::iter::Chunks<ml_kem::algebra::FieldElement>"
+raison = "Chunks de coefficients (ml-kem 0.1.x encode.rs:23, 49 : byte_encode / byte_decode) : 256 ÷ pas typenum"
+
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "slice::iter::ChunksMut<ml_kem::algebra::FieldElement>"
+raison = "ChunksMut de coefficients (ml-kem 0.1.x encode.rs:24, 48 : byte_encode / byte_decode) : 256 ÷ pas typenum"
+
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "slice::iter::Chunks<module_lattice::algebra::Elem<ml_kem::algebra::BaseField>>"
+raison = "Chunks de coefficients (module-lattice encoding.rs:97, 123 : byte_encode / byte_decode) : 256 ÷ pas typenum"
+
+[[public]]
+source = "core/src/slice/iter.rs"
+fonction = "slice::iter::ChunksMut<module_lattice::algebra::Elem<ml_kem::algebra::BaseField>>"
+raison = "ChunksMut de coefficients (module-lattice encoding.rs:98, 122 : byte_encode / byte_decode) : 256 ÷ pas typenum"
+
+# aarch64 -Oz (master) : l'appel de sample_poly_cbd à ChunksExact<u8>::zip::<ChunksExactMut<i16>> passe
+# par une rampe OUTLINED_FUNCTION sans nom. Seul sample_poly_cbd zippe des octets avec des tranches
+# d'i16 (algebra.rs:115) : `appelee` vise ce zip précis.
+[[public]]
+source = "core/src/slice/iter.rs"
+englobante = "OUTLINED_FUNCTION_"
+appelee = "zip::<core::slice::iter::ChunksExactMut<i16>>"
+raison = "aarch64 : rampe OUTLINED vers le zip de sample_poly_cbd (algebra.rs:115) : longueurs ÷ η et ÷ 4"
 
 # Fonctions de hachage APPELÉES par ml-kem (graphe d'appels, étape 5) : G = SHA3-512, H = SHA3-256,
 # J / PRF = SHAKE256, XOF = SHAKE128. Elles ne sont pas inlinées : avant le graphe d'appels, leurs
