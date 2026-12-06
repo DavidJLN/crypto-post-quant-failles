@@ -1,0 +1,25 @@
+# Phase 2, étape 2.2 : bibliothèque d'authentification du Remote ID par TESLA, ancrée en ML-DSA.
+#
+# Bibliothèque `no_std` (aucun système d'exploitation, aucune allocation de mémoire dynamique) :
+# elle doit pouvoir tourner telle quelle sur le microcontrôleur de l'émetteur (ESP32-C5, RISC-V) et
+# sur celui du récepteur. Les tests, eux, tournent sur PC.
+#
+# Les versions ci-dessous sont celles du cache local de cargo au 6 décembre 2026 (l'accès réseau
+# depuis WSL était coupé ce jour-là). À mettre à jour quand le réseau revient, en particulier ml-dsa
+# (0.1.0-rc.3 est la version corrigée de la faille de division étudiée en phase 1, §1).
+
+[package]
+name = "tesla-rid"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# HMAC-SHA-256 : la fonction pseudo-aléatoire de la chaîne de clés ET le MAC des messages
+# (mêmes choix que Galileo OSNMA, voir RESULTATS-2.1.md §5).
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+# Comparaisons en temps constant (étiquettes, clés) : ne jamais comparer un secret avec `==`.
+subtle = { version = "2.6", default-features = false }
+# Signature post-quantique de l'ancrage (FIPS 204).
+ml-dsa = { version = "=0.1.0-rc.3", default-features = false }

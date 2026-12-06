@@ -1,11 +1,22 @@
-# rust-crypto : chasser les fuites temporelles dans la crypto post-quantique en Rust
+# rust-crypto : la cryptographie post-quantique en Rust, de l'audit à l'usage
 
-Ce projet cherche des **failles de sécurité invisibles dans le code source** : des endroits où le
-**temps de calcul** d'un programme cryptographique dépend de la clé secrète. Un attaquant qui
-chronomètre le programme peut alors, petit à petit, retrouver cette clé.
+Le projet se déroule en **deux phases** :
 
-On ne lit pas le code Rust : on lit **le code machine que le compilateur a réellement produit**,
-parce que c'est souvent le compilateur qui introduit le problème.
+| Phase | Sujet | Sections |
+|---|---|---|
+| **1** | **Auditer** : chasser les fuites temporelles dans les bibliothèques post-quantiques en Rust | §1 à §8 |
+| **2** | **Utiliser** : authentifier le Remote ID des drones avec une construction post-quantique | §9 |
+
+**Phase 1.** On cherche des **failles de sécurité invisibles dans le code source** : des endroits où
+le **temps de calcul** d'un programme cryptographique dépend de la clé secrète. Un attaquant qui
+chronomètre le programme peut alors, petit à petit, retrouver cette clé. On ne lit pas le code
+Rust : on lit **le code machine que le compilateur a réellement produit**, parce que c'est souvent
+le compilateur qui introduit le problème.
+
+**Phase 2.** On met ces bibliothèques au service d'un cas concret de communication radio : les
+messages d'identification que diffusent les drones (Remote ID) ne sont pas authentifiés, et
+n'importe qui peut en fabriquer de faux. On conçoit, implémente et teste sur banc une
+authentification qui résiste aux ordinateurs quantiques et tient dans le format radio existant.
 
 > **Pas besoin de connaître Rust pour suivre.** Ce document explique les notions une par une.
 > Le code est commenté en français.
@@ -13,6 +24,8 @@ parce que c'est souvent le compilateur qui introduit le problème.
 ---
 
 ## Sommaire
+
+**Phase 1 : auditer**
 
 1. [Le point de départ : une vraie faille](#1-le-point-de-départ--une-vraie-faille)
 2. [Les notions à connaître](#2-les-notions-à-connaître)
@@ -22,7 +35,14 @@ parce que c'est souvent le compilateur qui introduit le problème.
 6. [Résultats obtenus](#6-résultats-obtenus)
 7. [Feuille de route](#7-feuille-de-route)
 8. [Pour aller plus loin](#8-pour-aller-plus-loin)
-9. [Expérience annexe : un LLM ouvert peut-il écrire une preuve F* ?](#9-expérience-annexe--un-llm-ouvert-peut-il-écrire-une-preuve-f-)
+
+**Phase 2 : utiliser**
+
+9. [Phase 2 : authentifier le Remote ID des drones](#9-phase-2--authentifier-le-remote-id-des-drones)
+
+**Annexe**
+
+10. [Expérience annexe : un LLM ouvert peut-il écrire une preuve F* ?](#10-expérience-annexe--un-llm-ouvert-peut-il-écrire-une-preuve-f-)
 
 ---
 
@@ -177,9 +197,15 @@ rust-crypto/
 │   └── scalaire/             même harness, fonctionnalité force-scalar (code scalaire sur ARM)
 ├── etape4-hqc/            ← ÉTAPE 4 (suite) : hqc-kem, KEM à base de codes correcteurs (3 niveaux)
 │   └── actuel/               harness + tests (9 vecteurs officiels de la référence HQC)
-└── etape4-frodo/          ← ÉTAPE 4 (suite) : frodo-kem, FrodoKEM et eFrodoKEM (12 variantes)
-    ├── actuel/               harness + tests (12 vecteurs officiels), version publiée 0.1.0
-    └── dev/                  même harness et mêmes tests, dépôt KEMs (0.2.0, commit b26db85)
+├── etape4-frodo/          ← ÉTAPE 4 (suite) : frodo-kem, FrodoKEM et eFrodoKEM (12 variantes)
+│   ├── actuel/               harness + tests (12 vecteurs officiels), version publiée 0.1.0
+│   └── dev/                  même harness et mêmes tests, dépôt KEMs (0.2.0, commit b26db85)
+│
+└── phase2-remoteid/       ← PHASE 2 : authentifier le Remote ID des drones (voir §9)
+    ├── RESULTATS-2.1.md      étape 2.1 : ce que disent les sources (tailles, cadences, DRIP, OSNMA)
+    ├── RESULTATS-2.2.md      étape 2.2 : la bibliothèque, ses choix et ses tests
+    └── tesla-rid/            étape 2.2 : bibliothèque Rust no_std (chaîne, étiquettes, format,
+                              ancrage ML-DSA, émetteur, récepteur) + 47 tests
 ```
 
 ---
@@ -189,7 +215,7 @@ rust-crypto/
 ### Pourquoi Linux (WSL) ?
 
 Le projet se **compile sous Linux**, via **WSL** (le Linux intégré à Windows) :
-- les outils de la phase 2 (Valgrind) n'existent que sous Linux ;
+- les outils de suivi des données de l'étape 6 (Valgrind, binsec) n'existent que sous Linux ;
 - les binaires Linux (format ELF) sont les plus simples à analyser.
 
 Les **fichiers source** restent dans le dossier Windows (visibles dans l'Explorateur et
@@ -477,7 +503,7 @@ Trois nouveautés :
   routines. C'est ainsi qu'il trouve, dans la 0.5.5, `mul_mod_special` (`mul_mod.rs:16`).
 
 Résultat sur la 0.7.11 : 26 / 24 suspects (x86 / ARM, O3) sans exception, **0** avec les 7
-exceptions vérifiées. Les failles corrigées en 0.7.6 et 0.7.11 étaient des branchements (phase 2).
+exceptions vérifiées. Les failles corrigées en 0.7.6 et 0.7.11 étaient des branchements (étape 6).
 Voir [`etape4-cryptobigint/RESULTATS.md`](etape4-cryptobigint/RESULTATS.md).
 
 ### Étape 4 (suite) : `sntrup-kem`, Streamlined NTRU Prime
@@ -509,7 +535,7 @@ l'exécution : le compilateur ne voit pas m comme une constante. Les autres divi
 des longueurs, et sur ⌈q/3⌉.
 
 **Bilan** : aucune division matérielle sur un secret dans sntrup-kem 0.1.0-rc.0, sur les trois
-chemins de code. Pour la phase 2 (branchements), on note dès maintenant : la génération de clés
+chemins de code. Pour l'étape 6 (branchements), on note dès maintenant : la génération de clés
 recommence tant que g n'est pas inversible (un nombre d'essais secret, mais indépendant de la clé
 finale), et `decode_single` branche sur m (public).
 
@@ -540,7 +566,7 @@ compteur que le compilateur augmente de i + 1 à chaque tour. La borne de rejet 
 et le reste est du hachage (la même pile qu'ml-kem 0.3.4, déjà relue et contrôlée par
 `pile_de_hachage`).
 
-**Bilan** : aucune division matérielle sur un secret dans hqc-kem 0.1.0-rc.0. Pour la phase 2 : le
+**Bilan** : aucune division matérielle sur un secret dans hqc-kem 0.1.0-rc.0. Pour l'étape 6 : le
 tirage par rejet (`if val < n_rej` sur des octets secrets) existe toujours, mais seulement dans keygen.
 Le chiffrement, où l'attaque de 2022 frappait, utilise une application modulaire sans rejet.
 
@@ -576,7 +602,7 @@ suspect dans les 12 configurations. Le bilan des exceptions a d'ailleurs repér�
 ne couvrait jamais rien seule : elle a été retirée.
 
 **Bilan** : aucune division sur un secret dans frodo-kem 0.1.0, ni dans la 0.2.0 en cours de
-développement. Pour la phase 2 :
+développement. Pour l'étape 6 :
 - l'échantillonneur du bruit parcourt **toute** la table CDF pour chaque coefficient (pas de sortie
   anticipée) ;
 - le rejet implicite compare et sélectionne en temps constant (`ct_eq`, `ct_select`).
@@ -765,7 +791,7 @@ Analyse de `ml-dsa` : 2 versions × 2 architectures × 3 niveaux d'optimisation.
 4. **Les faux positifs existent**, mais ils s'expliquent : toutes les autres divisions portent sur
    des **longueurs** (taille d'un tableau, pas d'une boucle, découpage des blocs SHA-3).
 5. **Point à surveiller** : même corrigée, `decompose` contient un `if` sur une donnée secrète
-   (`if r_plus - r0 == Q - 1`). Il faudra vérifier en phase 2 s'il devient un vrai saut.
+   (`if r_plus - r0 == Q - 1`). Il faudra vérifier à l'étape 6 s'il devient un vrai saut.
 
 Analyse de `ml-kem` (même matrice) :
 
@@ -790,7 +816,7 @@ Analyse de `fips203` :
 
 **Bilan des deux implémentations actuelles de ML-KEM** (ml-kem 0.3.4 et fips203 0.5.0) : aucune
 division matérielle sur un secret. La prochaine question porte sur les branchements et les accès
-mémoire, c'est-à-dire la phase 2.
+mémoire, c'est-à-dire l'étape 6.
 
 Analyse de `fips204` (nombre de suspects, x86 / ARM) :
 
@@ -870,6 +896,8 @@ Analyse de `frodo-kem` (12 variantes, nombre de suspects x86 / ARM) :
 
 ## 7. Feuille de route
 
+Phase 1 (la phase 2 a sa propre feuille de route, [§9](#9-phase-2--authentifier-le-remote-id-des-drones)) :
+
 | Étape | Contenu | État |
 |---|---|:-:|
 | 0 | Installation (WSL, Rust, cible ARM) | ✅ |
@@ -878,7 +906,7 @@ Analyse de `frodo-kem` (12 variantes, nombre de suspects x86 / ARM) :
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD), `hqc-kem` ✅, `frodo-kem` ✅ (0.1.0 + dépôt) (+ 4 témoins historiques en non-régression) | ✅ |
 | 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅, 4 versions de rustc (1.89, 1.92, 1.100, nightly) + critère `appelants` ✅, slh-dsa `master` (hachage seulement) → 0.2.0 ✅ | ✅ |
-| 6 | Phase 2 : branchements et accès mémoire sur des secrets (suivi des données avec Valgrind) | ⏳ |
+| 6 | Branchements et accès mémoire sur des secrets (suivi des données : Valgrind, cargo-checkct) | ⏳ |
 | 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 
 **Points chauds à examiner en priorité** dans la crypto post-quantique :
@@ -927,7 +955,158 @@ produits par des IA). En résumé :
 
 ---
 
-## 9. Expérience annexe : un LLM ouvert peut-il écrire une preuve F* ?
+## 9. Phase 2 : authentifier le Remote ID des drones
+
+**But** : authentifier les messages d'identification diffusés par un drone, avec une construction
+qui résiste aux ordinateurs quantiques, tient dans le format radio existant et se vérifie sur un
+microcontrôleur. Piste retenue : **TESLA** (des MAC dont la clé est révélée après coup), **ancré**
+par une seule signature **ML-DSA** par vol.
+
+> **Statut : étape 2.2 en cours.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
+> bibliothèque `tesla-rid` écrite et testée sur PC ([`RESULTATS-2.2.md`](phase2-remoteid/RESULTATS-2.2.md)) ;
+> le simulateur reste à faire.
+
+### Le problème
+
+Le **Remote ID** est la « plaque d'immatriculation électronique » des drones : chaque drone diffuse
+en Wi-Fi et en Bluetooth son identifiant, sa position et celle de son télépilote. Les détecteurs
+au sol, les forces de l'ordre et les autres usagers de l'espace aérien s'en servent pour savoir qui
+vole où. Les formats sont définis par la norme américaine **ASTM F3411** et son équivalent européen
+(ASD-STAN). La France a en plus son propre **signalement électronique** (arrêté du 27 décembre
+2019) : une trame Wi-Fi que le texte déclare « non chiffrée », sans signature ni même horodatage.
+
+Dans l'usage courant, **ces messages ne sont pas authentifiés**. Le dépôt
+[RetiaLLC/DroneSim](https://github.com/RetiaLLC/DroneSim) le montre : une carte ESP32-C5 à quelques
+dizaines d'euros diffuse un Remote ID au numéro de série inventé (`C5-LAB-TEST-0001`), pour tester
+des détecteurs de drones. Sur le terrain, la même chose permet de :
+
+- simuler un faux drone, ou un essaim, pour saturer les opérateurs ;
+- faire passer un drone non autorisé pour un drone déclaré ;
+- annoncer une fausse position du télépilote et envoyer les équipes au mauvais endroit.
+
+Une signature classique (Ed25519, ECDSA) règlerait le problème aujourd'hui, mais pas face à un
+ordinateur quantique. Or les clés d'identité d'un drone vivent des années : une clé racine cassée
+plus tard permettrait de forger des identités valides.
+
+### Les notions à connaître
+
+| Terme | Explication |
+|---|---|
+| **Remote ID** | Identification électronique obligatoire diffusée par un drone (Wi-Fi beacon, Wi-Fi NAN, Bluetooth 4 et 5), environ une fois par seconde. |
+| **Message d'authentification** | Type de message prévu par ASTM F3411 pour transporter une preuve d'authenticité, découpé en **pages** de 25 octets (17 octets utiles dans la première, 23 dans les suivantes, 255 octets au total au maximum). La norme définit le cadre, pas l'algorithme. |
+| **MAC** | *Message Authentication Code* : une « empreinte » d'un message calculée avec une clé secrète. Seul celui qui a la clé peut la calculer. Ne repose que sur des fonctions de hachage, donc **résiste au quantique**. |
+| **Chaîne de hachage** | Suite de clés où chacune est le hachage de la suivante : K₀ = H(K₁) = H(H(K₂))… Connaître K₀ permet de vérifier K₁, K₂… mais pas de les deviner. |
+| **TESLA** | Schéma d'authentification de diffusion ([RFC 4082](https://www.rfc-editor.org/rfc/rfc4082)) : l'émetteur signe chaque message par un MAC, puis **révèle la clé un peu plus tard**. Utilisé par Galileo (service OSNMA) pour authentifier ses signaux. |
+| **Ancrage** | Le premier maillon de la chaîne (K₀) et les paramètres du vol, signés une fois avec une vraie signature (ici ML-DSA). Tout le reste en découle. |
+| **DRIP** | Groupe de travail de l'IETF sur le Remote ID. Sa [RFC 9575](https://www.rfc-editor.org/rfc/rfc9575.html) définit des formats d'authentification pour les messages F3411, avec des signatures classiques. |
+
+### Pourquoi une signature post-quantique seule ne tient pas
+
+| Schéma | Taille de la signature | Tient dans un message d'authentification ? |
+|---|---|---|
+| Ed25519 (classique) | 64 octets | oui, mais pas post-quantique |
+| Falcon-512 (FN-DSA) | ~666 octets | non |
+| ML-DSA-44 | 2 420 octets (+ 1 312 de clé publique) | non |
+| SLH-DSA (le plus petit jeu) | 7 856 octets | non |
+
+Un message d'authentification transporte **255 octets au maximum** (champ de longueur sur un octet),
+et même **201** d'après la RFC 9575, pour rester dans les 9 pages que permet le Bluetooth 5. Signer
+chaque message en post-quantique est donc exclu.
+
+### La construction proposée
+
+**Avant le vol**, le drone :
+1. tire au hasard une clé K_n et calcule la chaîne K_n → … → K₁ → K₀ (hachage SHA-256 ou SHAKE,
+   tronqué à 128 bits) ;
+2. signe en ML-DSA l'**ancrage** : K₀, l'heure de début T₀, la durée d'un intervalle (1 s), la
+   longueur N de la chaîne et le délai de révélation d = 2 intervalles (le minimum d'après la
+   RFC 4082 : d = 1 ne fonctionne jamais).
+
+**Pendant le vol, à l'intervalle i**, le drone ajoute à ses messages Remote ID :
+
+```
+[ version, 1 o ] + [ intervalle i, 4 o ] + [ MAC(K'_i, i || message), tronqué à 10 o ] + [ K_(i-2) révélée, 16 o ]
+```
+
+La clé du MAC n'est pas K_i elle-même mais K'_i = F'(K_i), dérivée par une deuxième fonction : la
+RFC 4082 déconseille d'utiliser la même clé pour la chaîne et pour le MAC. Le numéro d'intervalle
+est écrit en clair : le déduire de l'heure de réception serait ambigu près d'un changement
+d'intervalle. Total : **31 octets, soit 2 pages** d'authentification. Pour comparaison, DRIP
+(Ed25519) en demande 6 pour signer une position.
+
+**Le récepteur**, pour chaque bloc reçu :
+1. refuse un bloc « en avance », dont l'intervalle dépasse ce que permet sa propre horloge : le
+   vrai drone ne peut pas l'avoir envoyé. C'est aussi une protection contre le déni de service,
+   sinon une clé annoncée comme K_1000000 forcerait un million de hachages ;
+2. vérifie que le bloc est arrivé **avant** que sa clé ait pu être révélée (la « condition de
+   sécurité » de TESLA, qui demande une horloge à peu près synchronisée), et garde alors le
+   message en mémoire ;
+3. quand K_i est révélée, contrôle qu'elle se hache bien jusqu'à K₀ (ou jusqu'à la dernière clé
+   déjà vérifiée), puis vérifie les MAC. Le message est **authentifié avec d secondes de retard**.
+
+**Distribution de l'ancrage**, le point délicat : ≈ 3,8 Ko avec la clé publique ML-DSA-44, ≈ 2,5 Ko
+si la clé publique est installée à l'avance dans le récepteur (comme le fait Galileo OSNMA avec sa
+racine de confiance).
+
+| Option | Principe | Inconvénient |
+|---|---|---|
+| A. Diffusion lente | l'ancrage découpé en 13 à 19 messages de 201 octets, répétés en boucle | un récepteur qui arrive en cours de vol attend un cycle : ≈ 13 à 19 s à 1 message par seconde, ≈ 40 à 60 s à la cadence minimale |
+| B. Par le réseau | le récepteur télécharge l'ancrage dans un registre en ligne (à la manière de DRIP) | demande une connexion sur le terrain |
+| C. Hybride | Ed25519 (64 octets) pour vérifier tout de suite, ML-DSA en diffusion lente pour le long terme | deux signatures à gérer |
+
+Choix de départ pour le banc : **A** avec clé publique pré-installée, **C** en option. Autonome,
+sans infrastructure.
+
+**Le précédent Galileo OSNMA** utilise TESLA avec des clés de 96 à 256 bits et des étiquettes de
+seulement 20 à 40 bits, mais sa racine est signée en ECDSA, qui n'est pas post-quantique. Notre
+construction revient à « OSNMA avec une ancre post-quantique ».
+
+### Ce que la construction protège, et ce qu'elle ne protège pas
+
+| Attaque | Résultat attendu |
+|---|---|
+| Fausse identité (ce que fait DroneSim) | rejetée : pas de chaîne ancrée valide |
+| MAC forgé | rejeté |
+| Rejeu d'un vol enregistré | rejeté : la clé est déjà publique, la condition de sécurité échoue |
+| Relais en direct, avec moins de d secondes de retard | **non couvert** (limite connue de TESLA) |
+| Un vrai drone qui ment sur sa propre position | **non couvert** : authentique ne veut pas dire vrai |
+| Leurrage GPS de l'horloge du récepteur | **risque réel** : la sécurité de TESLA repose sur le temps |
+
+### Le banc de test
+
+- **Émetteur** : un fork de DroneSim avec quatre modes : émetteur authentifié légitime, usurpateur
+  sans authentification (le mode actuel), rejeu d'un enregistrement, MAC forgé.
+- **Récepteur** : un second ESP32-C5, ou un PC qui écoute le Wi-Fi et le Bluetooth, avec le
+  vérificateur en Rust.
+- **Mesures** : taux de rejet par type d'attaque, délai avant authentification, octets ajoutés à
+  l'émission, temps de vérification sur le microcontrôleur.
+
+> **Uniquement en laboratoire.** Émettre un faux Remote ID est illégal dans de nombreux pays
+> (le README de DroneSim le rappelle). Tous les essais se font par câble avec atténuateurs ou dans
+> une cage de Faraday, jamais à l'air libre.
+
+### L'implémentation en Rust
+
+- Une bibliothèque `no_std` (sans système d'exploitation) : chaîne de clés, MAC (HMAC-SHA-256 ou
+  KMAC), format des pages d'authentification, vérification. Signature de l'ancrage avec la crate
+  `ml-dsa` de RustCrypto, déjà étudiée en phase 1.
+- Écrite tests d'abord, d'abord sur PC, puis intégrée au firmware de DroneSim (ESP-IDF, en C) par
+  une interface FFI.
+- L'ESP32-C5 est un processeur **RISC-V** : la comparaison des MAC doit être en temps constant, et
+  les outils de l'étape 6 (cargo-checkct) permettent de le vérifier sur le code machine réel.
+
+### Feuille de route
+
+| Étape | Contenu | État |
+|---|---|:-:|
+| 2.1 | Lire les sources : `opendroneid-core-c` (format F3411), RFC 4082 (TESLA), RFC 9575 (DRIP), documentation OSNMA, arrêté français du 27 décembre 2019. Tailles et cadences confirmées ; textes FAA et UE, et F3411 elle-même, non lus ([résultats](phase2-remoteid/RESULTATS-2.1.md)) | ✅ |
+| 2.2 | Bibliothèque Rust `no_std` `tesla-rid` ✅ (47 tests, [résultats](phase2-remoteid/RESULTATS-2.2.md)) ; simulateur sur PC (canal radio simulé, pertes, décalage d'horloge) ⏳ ; compilation pour RISC-V à vérifier | ⏳ |
+| 2.3 | Fork de DroneSim : émission authentifiée et modes d'attaque | ⏳ |
+| 2.4 | Mesures en laboratoire, analyse, rédaction des résultats | ⏳ |
+
+---
+
+## 10. Expérience annexe : un LLM ouvert peut-il écrire une preuve F* ?
 
 Expérience du **6 décembre 2026**, en marge du projet. Les heures sont en UTC.
 
