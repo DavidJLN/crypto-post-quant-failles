@@ -203,9 +203,11 @@ rust-crypto/
 │
 └── phase2-remoteid/       ← PHASE 2 : authentifier le Remote ID des drones (voir §9)
     ├── RESULTATS-2.1.md      étape 2.1 : ce que disent les sources (tailles, cadences, DRIP, OSNMA)
-    ├── RESULTATS-2.2.md      étape 2.2 : la bibliothèque, ses choix et ses tests
-    └── tesla-rid/            étape 2.2 : bibliothèque Rust no_std (chaîne, étiquettes, format,
-                              ancrage ML-DSA, émetteur, récepteur) + 47 tests
+    ├── RESULTATS-2.2.md      étape 2.2 : la bibliothèque, le simulateur, leurs résultats
+    ├── RESULTATS-2.3.md      étape 2.3 : alarme d'horloge, points de reprise, banc virtuel
+    ├── tesla-rid/            étape 2.2 : bibliothèque Rust no_std (chaîne, étiquettes, format,
+    │                         ancrage ML-DSA, émetteur, récepteur) + 53 tests
+    └── simulateur/           étape 2.2 : vols simulés (pertes, horloge, attaquants), `--demo`
 ```
 
 ---
@@ -962,9 +964,10 @@ qui résiste aux ordinateurs quantiques, tient dans le format radio existant et 
 microcontrôleur. Piste retenue : **TESLA** (des MAC dont la clé est révélée après coup), **ancré**
 par une seule signature **ML-DSA** par vol.
 
-> **Statut : étape 2.2 en cours.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
-> bibliothèque `tesla-rid` écrite et testée sur PC ([`RESULTATS-2.2.md`](phase2-remoteid/RESULTATS-2.2.md)) ;
-> le simulateur reste à faire.
+> **Statut : étape 2.3 en cours.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
+> bibliothèque `tesla-rid` et simulateur de vol ([`RESULTATS-2.2.md`](phase2-remoteid/RESULTATS-2.2.md)) ;
+> alarme d'horloge et points de reprise ([`RESULTATS-2.3.md`](phase2-remoteid/RESULTATS-2.3.md)).
+> Reste : temps constant sur la cible, banc virtuel.
 
 ### Le problème
 
@@ -1072,26 +1075,38 @@ construction revient à « OSNMA avec une ancre post-quantique ».
 | Un vrai drone qui ment sur sa propre position | **non couvert** : authentique ne veut pas dire vrai |
 | Leurrage GPS de l'horloge du récepteur | **risque réel** : la sécurité de TESLA repose sur le temps |
 
-### Le banc de test
+### Le banc de test : virtuel, faute de matériel
 
-- **Émetteur** : un fork de DroneSim avec quatre modes : émetteur authentifié légitime, usurpateur
-  sans authentification (le mode actuel), rejeu d'un enregistrement, MAC forgé.
-- **Récepteur** : un second ESP32-C5, ou un PC qui écoute le Wi-Fi et le Bluetooth, avec le
-  vérificateur en Rust.
-- **Mesures** : taux de rejet par type d'attaque, délai avant authentification, octets ajoutés à
-  l'émission, temps de vérification sur le microcontrôleur.
+Le plan initial prévoyait deux cartes ESP32-C5 (un DroneSim modifié comme émetteur, une seconde
+carte comme récepteur). **Ce matériel n'est pas disponible** : le banc est donc **logiciel**, avec
+de vraies trames mais sans aucune onde émise.
 
-> **Uniquement en laboratoire.** Émettre un faux Remote ID est illégal dans de nombreux pays
-> (le README de DroneSim le rappelle). Tous les essais se font par câble avec atténuateurs ou dans
-> une cage de Faraday, jamais à l'air libre.
+- **Radios virtuelles** : le pilote Linux **`mac80211_hwsim`** crée de fausses cartes Wi-Fi ; les
+  trames 802.11 passent de l'une à l'autre à l'intérieur de la machine. Vérifié le 6 décembre
+  2026 : le noyau de WSL2 (6.18) le fournit en module. Le Bluetooth virtuel (`hci_vhci`), lui,
+  n'y est pas compilé : on s'en tient au Wi-Fi.
+- **Émetteur** : un programme en C qui fabrique de vraies trames Remote ID (beacon Wi-Fi) avec
+  `opendroneid-core-c`, la bibliothèque qu'utilise aussi DroneSim, et appelle `tesla-rid` (Rust)
+  par une interface FFI. Quatre modes : légitime authentifié, usurpateur sans authentification,
+  rejeu d'un enregistrement, MAC forgé.
+- **Récepteur** : un détecteur en Rust qui capture les trames sur une autre radio virtuelle, les
+  décode et les vérifie.
+- **Mesures** : taux de rejet par type d'attaque, délai avant authentification, octets ajoutés.
+- **Ce qu'on perd** : les vraies conditions radio (le simulateur de l'étape 2.2 les modélise) et
+  la mesure sur le microcontrôleur, remplacée par la compilation pour RISC-V et ARM, l'analyse du
+  temps constant sur le code machine (cargo-checkct, plutôt sur ARM : voir le bug de binsec sur
+  RISC-V), et un décompte d'instructions.
+
+> **Aucune émission radio.** Émettre un faux Remote ID est illégal dans de nombreux pays (le README
+> de DroneSim le rappelle). Le banc virtuel n'émet rien : c'est aussi ce qui le rend légal.
 
 ### L'implémentation en Rust
 
 - Une bibliothèque `no_std` (sans système d'exploitation) : chaîne de clés, MAC (HMAC-SHA-256 ou
   KMAC), format des pages d'authentification, vérification. Signature de l'ancrage avec la crate
   `ml-dsa` de RustCrypto, déjà étudiée en phase 1.
-- Écrite tests d'abord, d'abord sur PC, puis intégrée au firmware de DroneSim (ESP-IDF, en C) par
-  une interface FFI.
+- Écrite tests d'abord, sur PC, puis appelée depuis du C par une interface FFI (l'émetteur du banc
+  virtuel ; la même interface servirait pour le firmware de DroneSim).
 - L'ESP32-C5 est un processeur **RISC-V** : la comparaison des MAC doit être en temps constant, et
   les outils de l'étape 6 (cargo-checkct) permettent de le vérifier sur le code machine réel.
 
@@ -1100,9 +1115,9 @@ construction revient à « OSNMA avec une ancre post-quantique ».
 | Étape | Contenu | État |
 |---|---|:-:|
 | 2.1 | Lire les sources : `opendroneid-core-c` (format F3411), RFC 4082 (TESLA), RFC 9575 (DRIP), documentation OSNMA, arrêté français du 27 décembre 2019. Tailles et cadences confirmées ; textes FAA et UE, et F3411 elle-même, non lus ([résultats](phase2-remoteid/RESULTATS-2.1.md)) | ✅ |
-| 2.2 | Bibliothèque Rust `no_std` `tesla-rid` ✅ (47 tests, [résultats](phase2-remoteid/RESULTATS-2.2.md)) ; simulateur sur PC (canal radio simulé, pertes, décalage d'horloge) ⏳ ; compilation pour RISC-V à vérifier | ⏳ |
-| 2.3 | Fork de DroneSim : émission authentifiée et modes d'attaque | ⏳ |
-| 2.4 | Mesures en laboratoire, analyse, rédaction des résultats | ⏳ |
+| 2.2 | Bibliothèque Rust `no_std` `tesla-rid` (47 tests, compile pour RISC-V et ARM Cortex-M) et simulateur de vol (12 tests) : 0 faux message accepté avec une horloge correcte ; horloge en retard de 3 s → attaque réussie mais détectable ([résultats](phase2-remoteid/RESULTATS-2.2.md)) | ✅ |
+| 2.3 | a) alarme d'horloge (une vraie clé « en avance » prouve que l'horloge retarde : 0 faux accepté au lieu de 3 600, sauf si l'attaquant brouille aussi le drone) et points de reprise (démo 242 s → 4,5 s) ✅ ; b) temps constant sur ARM (cargo-checkct) ; c) banc virtuel (`mac80211_hwsim`) : émetteur C (`opendroneid-core-c` + `tesla-rid` par FFI) avec 4 modes, détecteur Rust ([résultats](phase2-remoteid/RESULTATS-2.3.md)) | ⏳ |
+| 2.4 | Mesures sur le banc, comparaison avec DRIP, rédaction ; en option, preuve formelle du protocole (Tamarin) et brouillon de format « Frame » DRIP | ⏳ |
 
 ---
 

@@ -111,3 +111,31 @@ fn relie_refuse_une_cle_plus_ancienne_que_la_cle_connue() {
     assert!(!relie(&k3, 3, &k7, 7));
     assert!(!relie(&k7, 7, &k7, 7));
 }
+
+#[test]
+fn points_de_reprise_meme_resultat_que_le_calcul_naif() {
+    // La chaîne garde des « points de reprise » (une clé tous les ⌈N/64⌉ crans) pour ne pas
+    // tout recalculer depuis la graine. Elle doit donner EXACTEMENT les mêmes clés que le calcul
+    // naïf, pour toutes les longueurs, y compris autour des cas limites (64, 65…).
+    for n in [1u32, 2, 3, 63, 64, 65, 100, 127, 128, 129, 1000, 3600] {
+        // Calcul naïf : on descend une fois depuis la graine en gardant tout.
+        let mut naif = vec![GRAINE; n as usize + 1];
+        for i in (0..n as usize).rev() {
+            naif[i] = cle_precedente(&naif[i + 1]);
+        }
+        let chaine = Chaine::nouvelle(GRAINE, n);
+        for i in 0..=n {
+            assert_eq!(chaine.cle(i), Some(naif[i as usize]), "N = {n}, i = {i}");
+        }
+        assert_eq!(chaine.engagement(), naif[0], "N = {n}");
+        assert_eq!(chaine.cle(n + 1), None);
+    }
+}
+
+#[test]
+fn au_plus_un_pas_de_hachages_par_cle() {
+    // Le coût d'une clé est borné par l'écart entre deux points de reprise : ⌈3600/64⌉ = 57.
+    let chaine = Chaine::nouvelle(GRAINE, 3600);
+    assert_eq!(chaine.pas_de_reprise(), 57);
+    assert_eq!(Chaine::nouvelle(GRAINE, 10).pas_de_reprise(), 1);
+}

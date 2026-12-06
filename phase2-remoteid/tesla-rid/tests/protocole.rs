@@ -20,6 +20,7 @@ const ID: [u8; 20] = *b"C5-LAB-TEST-0001\0\0\0\0";
 enum Vu {
     Ok(u32, Vec<u8>),
     Rejet(u32, Raison),
+    Alarme(u32),
 }
 
 /// Crée un émetteur et un récepteur qui lui fait confiance (ancrage signé puis vérifié).
@@ -51,6 +52,7 @@ fn recevoir(r: &mut Recepteur<8>, maintenant: u64, bloc: &Bloc, msg: &[u8]) -> V
             message,
         } => vus.push(Vu::Ok(intervalle, message.to_vec())),
         Evenement::Rejete { intervalle, raison } => vus.push(Vu::Rejet(intervalle, raison)),
+        Evenement::AlarmeHorloge { intervalle } => vus.push(Vu::Alarme(intervalle)),
     });
     vus
 }
@@ -177,7 +179,7 @@ fn pertes_de_paquets_rattrapees_par_la_chaine() {
     let b7 = e.bloc(7, &message(7)).unwrap();
     let mut vus = recevoir(&mut r, a_l_heure(7), &b7, &message(7));
     vus.sort_by_key(|v| match v {
-        Vu::Ok(i, _) | Vu::Rejet(i, _) => *i,
+        Vu::Ok(i, _) | Vu::Rejet(i, _) | Vu::Alarme(i) => *i,
     });
     assert_eq!(vus, vec![Vu::Ok(1, message(1)), Vu::Ok(2, message(2))]);
     assert_eq!(r.derniere_cle_connue(), 5);
@@ -278,10 +280,11 @@ fn horloge_en_avance_mais_dans_la_borne_tout_va_bien() {
 #[test]
 fn bloc_arrive_avant_son_heure_refuse() {
     // Un bloc de l'intervalle 9 alors que l'horloge du récepteur dit « intervalle 5 au plus » :
-    // impossible pour le vrai drone. Le refuser AVANT de toucher à la clé empêche un attaquant
-    // d'annoncer une clé très lointaine pour forcer des milliers de hachages (déni de service).
+    // impossible pour le vrai drone. Ici la clé est FAUSSE (un attaquant) : on refuse le bloc,
+    // on n'utilise pas la clé, et il n'y a pas d'alarme.
     let (e, mut r) = installer(100);
-    let b9 = e.bloc(9, &message(9)).unwrap();
+    let mut b9 = e.bloc(9, &message(9)).unwrap();
+    b9.cle_revelee[3] ^= 1;
     assert_eq!(
         recevoir(&mut r, a_l_heure(5), &b9, &message(9)),
         vec![Vu::Rejet(9, Raison::Prematuree)]
@@ -291,6 +294,76 @@ fn bloc_arrive_avant_son_heure_refuse() {
         0,
         "la clé du bloc refusé n'a pas été utilisée"
     );
+    assert!(!r.alarme());
+}
+
+#[test]
+fn vraie_trame_en_avance_declenche_l_alarme_horloge() {
+    // L'horloge du récepteur retarde de 3 s. Une VRAIE trame du drone (intervalle 5) arrive
+    // alors qu'il se croit dans l'intervalle 2 : « en avance ». Sa clé K_3 se relie à la chaîne :
+    // elle vient forcément du drone, personne d'autre ne la connaît. C'est la PREUVE que
+    // l'horloge locale retarde : alarme, et le récepteur se met en sécurité.
+    let (e, mut r) = installer(0);
+    let b5 = e.bloc(5, &message(5)).unwrap();
+    assert_eq!(
+        recevoir(&mut r, a_l_heure(5) - 3000, &b5, &message(5)),
+        vec![Vu::Rejet(5, Raison::Prematuree), Vu::Alarme(5)]
+    );
+    assert!(r.alarme());
+}
+
+#[test]
+fn apres_l_alarme_tout_est_refuse_et_l_attente_videe() {
+    // Un message forgé a été accepté en attente grâce à l'horloge en retard (voir le test
+    // horloge_en_retard_le_rejeu_passe) ; puis une vraie trame en avance déclenche l'alarme :
+    // le message en attente est jeté, et plus rien n'est accepté, même une trame valide.
+    let (e, mut r) = installer(0);
+    let retard = 3000;
+    let faux = e.bloc(4, b"position inventee").unwrap();
+    assert!(recevoir(&mut r, a_l_heure(7) - retard, &faux, b"position inventee").is_empty());
+    let b8 = e.bloc(8, &message(8)).unwrap(); // vraie trame, arrivée directe : en avance
+    assert_eq!(
+        recevoir(&mut r, a_l_heure(8) - retard, &b8, &message(8)),
+        vec![
+            Vu::Rejet(8, Raison::Prematuree),
+            Vu::Alarme(8),
+            Vu::Rejet(4, Raison::HorlogeSuspecte)
+        ]
+    );
+    assert_eq!(r.en_attente(), 0);
+    let b6 = e.bloc(6, &message(6)).unwrap();
+    assert_eq!(
+        recevoir(&mut r, a_l_heure(9) - retard, &b6, &message(6)),
+        vec![Vu::Rejet(6, Raison::HorlogeSuspecte)]
+    );
+}
+
+#[test]
+fn fausse_cle_en_avance_pas_d_alarme() {
+    // Un usurpateur (sa propre chaîne) envoie des trames « en avance » : sa clé ne se relie pas,
+    // donc pas d'alarme. Un attaquant ne peut pas déclencher l'alarme sans les vraies clés.
+    let (_, mut r) = installer(0);
+    let usurpateur = Emetteur::nouveau([66; 16], ID, DEBUT, DUREE as u32, 20, 2);
+    let b5 = usurpateur.bloc(5, &message(5)).unwrap();
+    assert_eq!(
+        recevoir(&mut r, a_l_heure(5) - 3000, &b5, &message(5)),
+        vec![Vu::Rejet(5, Raison::Prematuree)]
+    );
+    assert!(!r.alarme());
+}
+
+#[test]
+fn cle_en_avance_trop_lointaine_pas_verifiee() {
+    // Pour ne pas rouvrir le déni de service, on ne vérifie la clé d'une trame en avance que si
+    // elle est à au plus LIMITE_CLE_EN_AVANCE (16) crans de la dernière clé connue. Ici, K_20
+    // alors qu'on ne connaît que K_0 : trop loin, pas de vérification, pas d'alarme.
+    let (e, mut r) = installer(0);
+    let b22 = e.bloc(22, b"").unwrap();
+    assert_eq!(
+        recevoir(&mut r, a_l_heure(1), &b22, b""),
+        vec![Vu::Rejet(22, Raison::Prematuree)]
+    );
+    assert!(!r.alarme());
 }
 
 #[test]

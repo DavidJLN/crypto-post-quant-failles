@@ -1,0 +1,18 @@
+# Phase 2, étape 2.2 (suite) : simulateur de vol pour tesla-rid.
+#
+# Fait voler un drone pendant N intervalles sur un canal radio SIMULÉ (pertes, latence, gigue),
+# avec un récepteur dont l'horloge peut être décalée, et des attaquants (usurpateur, rejoueur,
+# falsificateur). Compte ce que le récepteur authentifie et rejette, source par source.
+#
+# Tout se passe en temps simulé : aucune attente réelle, aucune émission radio.
+
+[package]
+name = "simulateur"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tesla-rid = { path = "../tesla-rid" }
+# Pour fabriquer la paire de clés ML-DSA du drone simulé (même version que tesla-rid).
+ml-dsa = { version = "=0.1.0-rc.3", default-features = false }

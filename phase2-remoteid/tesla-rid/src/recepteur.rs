@@ -21,6 +21,15 @@
 //! **Hypothèse critique** : l'horloge du récepteur ne retarde pas de plus que la borne annoncée.
 //! Si elle retarde davantage (leurrage GPS, horloge déréglée), un attaquant peut faire accepter
 //! des messages forgés avec des clés déjà publiques. Voir le test `horloge_en_retard_le_rejeu_passe`.
+//!
+//! **Alarme d'horloge** : à l'étape 2, si un bloc « en avance » porte une clé qui se relie à la
+//! chaîne, il vient forcément du vrai drone (personne d'autre ne connaît cette clé). Le drone est
+//! donc réellement dans un intervalle que notre horloge croit futur : elle RETARDE plus que la
+//! borne. C'est une preuve, pas un soupçon : un attaquant ne peut pas la fabriquer. Le récepteur
+//! lève alors l'alarme (`AlarmeHorloge`), jette tous les messages en attente (ils ont pu être
+//! forgés) et refuse tout (`HorlogeSuspecte`) : il faut resynchroniser l'horloge et recommencer.
+//! Pour ne pas rouvrir le déni de service de l'étape 2, on ne vérifie la clé que si elle est à
+//! au plus `LIMITE_CLE_EN_AVANCE` crans de la dernière clé connue.
 
 use crate::ancrage::{AncrageVerifie, Parametres};
 use crate::chaine::{Cle, cle_de_mac, deduire, relie};
@@ -29,6 +38,9 @@ use crate::format::Bloc;
 
 /// Taille maximale d'un message mis en attente (un paquet de 4 messages F3411 = 100 octets).
 pub const TAILLE_MAX_MESSAGE: usize = 128;
+
+/// Au plus ce nombre de hachages pour vérifier la clé d'un bloc en avance (alarme d'horloge).
+pub const LIMITE_CLE_EN_AVANCE: u32 = 16;
 
 /// Pourquoi un message ou une clé est rejeté.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +59,8 @@ pub enum Raison {
     CleInvalide,
     /// L'étiquette ne correspond pas au message : message modifié ou forgé.
     EtiquetteInvalide,
+    /// L'alarme d'horloge est levée : plus rien n'est accepté (et l'attente a été vidée).
+    HorlogeSuspecte,
 }
 
 /// Ce que le récepteur signale.
@@ -56,6 +70,9 @@ pub enum Evenement<'a> {
     Authentifie { intervalle: u32, message: &'a [u8] },
     /// Rejet. Pour `CleInvalide`, `intervalle` est l'indice de la clé (i - d).
     Rejete { intervalle: u32, raison: Raison },
+    /// Le bloc `intervalle`, arrivé « en avance », porte une vraie clé de la chaîne : l'horloge
+    /// locale retarde plus que la borne annoncée. Signalé une seule fois.
+    AlarmeHorloge { intervalle: u32 },
 }
 
 /// Un message en attente de sa clé.
@@ -77,6 +94,7 @@ pub struct Recepteur<const CAPACITE: usize> {
     indice_connu: u32,
     cle_connue: Cle,
     attente: [Option<EnAttente>; CAPACITE],
+    alarme: bool,
 }
 
 impl<const CAPACITE: usize> Recepteur<CAPACITE> {
@@ -92,12 +110,18 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
             indice_connu: 0,
             cle_connue: parametres.engagement,
             attente: [None; CAPACITE],
+            alarme: false,
         }
     }
 
     /// Nombre de messages en attente de leur clé.
     pub fn en_attente(&self) -> usize {
         self.attente.iter().filter(|e| e.is_some()).count()
+    }
+
+    /// Vrai si l'alarme d'horloge a été levée (le récepteur refuse alors tout).
+    pub fn alarme(&self) -> bool {
+        self.alarme
     }
 
     /// Indice v de la clé la plus récente déjà vérifiée (0 au départ : K_0, de l'ancrage).
@@ -132,6 +156,12 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
             raison,
         };
 
+        // 0. Alarme levée : on ne fait plus confiance à notre horloge, donc à rien.
+        if self.alarme {
+            rapport(rejet(Raison::HorlogeSuspecte));
+            return;
+        }
+
         // 1. Dans la chaîne ?
         if i == 0 || i as u64 > n + d {
             rapport(rejet(Raison::HorsChaine));
@@ -142,6 +172,7 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         let x = self.intervalle_max_emetteur(maintenant_ms);
         if i as u64 > x {
             rapport(rejet(Raison::Prematuree));
+            self.controler_horloge(bloc, rapport);
             return;
         }
 
@@ -164,6 +195,29 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
                 rapport(Evenement::Rejete {
                     intervalle: j,
                     raison: Raison::CleInvalide,
+                });
+            }
+        }
+    }
+
+    /// Bloc en avance : sa clé est-elle une vraie clé de la chaîne ? Si oui, alarme.
+    fn controler_horloge(&mut self, bloc: &Bloc, rapport: &mut dyn FnMut(Evenement<'_>)) {
+        let j = bloc.intervalle.saturating_sub(self.parametres.delai);
+        let v = self.indice_connu;
+        let proche = j > v && j - v <= LIMITE_CLE_EN_AVANCE;
+        if !proche || !relie(&bloc.cle_revelee, j, &self.cle_connue, v) {
+            return; // clé fausse ou trop lointaine : simple rejet, sans conséquence
+        }
+        self.alarme = true;
+        rapport(Evenement::AlarmeHorloge {
+            intervalle: bloc.intervalle,
+        });
+        // Les messages en attente ont été acceptés avec une horloge fausse : on les jette.
+        for place in self.attente.iter_mut() {
+            if let Some(e) = place.take() {
+                rapport(Evenement::Rejete {
+                    intervalle: e.intervalle,
+                    raison: Raison::HorlogeSuspecte,
                 });
             }
         }

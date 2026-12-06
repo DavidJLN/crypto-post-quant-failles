@@ -61,23 +61,53 @@ fn descendre(k: &Cle, n: u32) -> Cle {
     courante
 }
 
-/// La chaîne complète, côté émetteur.
+/// Nombre maximal d'intervalles entre deux points de reprise : la chaîne en garde 64 (+ la graine).
+const NB_POINTS: u32 = 64;
+
+/// La chaîne complète, côté émetteur, avec des « points de reprise ».
 ///
-/// Pour rester sans allocation, on ne stocke QUE la graine et on recalcule K_i à la demande
-/// (N - i hachages). Pour un vol d'une heure à 1 intervalle par seconde, N = 3600 : quelques
-/// millisecondes sur un microcontrôleur. Si ça devient un problème, il existe des méthodes de
-/// parcours de chaîne avec des « points de reprise » (non nécessaires pour l'instant).
+/// Recalculer K_i depuis la graine coûte N - i hachages : pour un vol d'une heure (N = 3600),
+/// jusqu'à 3600 hachages par intervalle. On garde donc une clé tous les `pas` = ⌈N/64⌉ crans
+/// (65 clés de 16 octets, soit 1 040 octets, sans allocation). Pour obtenir K_i, on part du
+/// premier point de reprise au-dessus de i et on descend : au plus `pas` hachages (57 pour
+/// N = 3600). Le calcul complet (N hachages) n'a lieu qu'une fois, avant le vol.
+///
+/// ```text
+///   indices :  0 ....... pas ....... 2·pas ....... 3·pas ... N
+///   gardées :  K_0       K_pas       K_2pas        K_3pas    K_N (la graine)
+///   K_i     :  on part du point au-dessus de i, et on descend jusqu'à i
+/// ```
 #[derive(Clone)]
 pub struct Chaine {
-    graine: Cle,
     longueur: u32,
+    pas: u32,
+    /// `points[k]` = K_min(k·pas, N).
+    points: [Cle; NB_POINTS as usize + 1],
 }
 
 impl Chaine {
     /// Crée la chaîne K_longueur = graine, …, K_0. La graine doit être tirée au hasard
     /// (générateur cryptographique) : toute la sécurité en dépend.
     pub fn nouvelle(graine: Cle, longueur: u32) -> Self {
-        Self { graine, longueur }
+        let pas = longueur.div_ceil(NB_POINTS).max(1);
+        let mut points = [[0u8; TAILLE_CLE]; NB_POINTS as usize + 1];
+        // Le point le plus haut est la graine elle-même (K_N).
+        points[longueur.div_ceil(pas) as usize] = graine;
+        // On descend une fois toute la chaîne, en notant les clés d'indice multiple de `pas`.
+        let mut k = graine;
+        for i in (0..=longueur).rev() {
+            if i % pas == 0 {
+                points[(i / pas) as usize] = k;
+            }
+            if i > 0 {
+                k = cle_precedente(&k);
+            }
+        }
+        Self {
+            longueur,
+            pas,
+            points,
+        }
     }
 
     /// N, l'indice de la dernière clé.
@@ -85,17 +115,25 @@ impl Chaine {
         self.longueur
     }
 
+    /// L'écart entre deux points de reprise : le nombre maximal de hachages pour obtenir une clé.
+    pub fn pas_de_reprise(&self) -> u32 {
+        self.pas
+    }
+
     /// K_i, ou `None` si i dépasse la chaîne.
     pub fn cle(&self, i: u32) -> Option<Cle> {
         if i > self.longueur {
             return None;
         }
-        Some(descendre(&self.graine, self.longueur - i))
+        // Le premier point de reprise au-dessus de i (ou K_N s'il n'y en a pas).
+        let k = i.div_ceil(self.pas);
+        let indice_du_point = (k * self.pas).min(self.longueur);
+        Some(descendre(&self.points[k as usize], indice_du_point - i))
     }
 
     /// K_0, le bout de la chaîne : c'est lui que l'on signe dans l'ancrage.
     pub fn engagement(&self) -> Cle {
-        descendre(&self.graine, self.longueur)
+        self.points[0]
     }
 }
 
