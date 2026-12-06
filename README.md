@@ -22,6 +22,7 @@ parce que c'est souvent le compilateur qui introduit le problème.
 6. [Résultats obtenus](#6-résultats-obtenus)
 7. [Feuille de route](#7-feuille-de-route)
 8. [Pour aller plus loin](#8-pour-aller-plus-loin)
+9. [Expérience annexe : un LLM ouvert peut-il écrire une preuve F* ?](#9-expérience-annexe--un-llm-ouvert-peut-il-écrire-une-preuve-f-)
 
 ---
 
@@ -923,3 +924,120 @@ produits par des IA). En résumé :
   [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final) (SLH-DSA)
 - Outils proches, pour comparaison : *dudect* (mesure statistique), *ctgrind* / *TIMECOP*
   (suivi des secrets avec Valgrind), *haybale-pitchfork* (analyse symbolique pour Rust)
+
+---
+
+## 9. Expérience annexe : un LLM ouvert peut-il écrire une preuve F* ?
+
+Expérience du **6 décembre 2026**, en marge du projet. Les heures sont en UTC.
+
+### Le contexte
+
+libcrux (Cryspen) est en partie **prouvée formellement** : son code Rust est traduit en langage F* par
+l'outil **hax**, puis F* vérifie mathématiquement qu'il ne panique jamais et qu'il calcule le bon
+résultat. Certaines fonctions sont marquées `lax`, ce qui veut dire « pas encore vérifiée ».
+
+Le 5 décembre, nous avions retiré le `lax` de `barrett_reduce_simd_unit` (ML-DSA) en ajoutant **une
+seule ligne** de preuve, `reveal_opaque` (issue [celabshq/libcrux#1695](https://github.com/celabshq/libcrux/issues/1695)).
+
+**La question** : un modèle de langage « open weights » de taille moyenne, loué sur un GPU, sait-il
+faire ce travail ?
+
+| Terme | Explication |
+|---|---|
+| **Preuve formelle** | Une démonstration mathématique, vérifiée par un programme, qu'un code respecte sa spécification. |
+| **hax / F*** | hax traduit le Rust en F* ; F* vérifie les preuves avec l'aide du solveur automatique **Z3**. |
+| **`requires` / `ensures`** | Précondition (ce que la fonction suppose) et postcondition (ce qu'elle garantit). |
+| **Prédicat opaque** | Une définition que Z3 ne « voit » pas tant qu'on ne la révèle pas (`reveal_opaque`). |
+| **LLM « open weights »** | Un modèle de langage dont les poids sont publics : on peut le faire tourner soi-même. |
+| **Indice** | Ici : une fonction voisine, déjà prouvée, montrée au modèle comme exemple. |
+
+### Le dispositif
+
+| Élément | Valeur |
+|---|---|
+| Modèle | fusion communautaire de Qwen3.8-27B, « abliterated » : [`DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NEO-CODER-MAX-MTP-GGUF`](https://huggingface.co/DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NEO-CODER-MAX-MTP-GGUF), fichier `…-NEO-CODER-MAX-Q8_0.gguf` (29,8 Go, version sans MTP) |
+| Serveur | llama.cpp (`ghcr.io/ggml-org/llama.cpp:server-cuda`), contexte 65 536, protégé par mot de passe |
+| GPU | 1× NVIDIA H200 loué chez RunPod (cloud *Secure*, 5,29 $/h), ≈ 70 jetons/s |
+| Réglages | temperature 0,6, top_p 0,95, top_k 20, 32 000 jetons maximum par réponse (recommandations de l'auteur du modèle) |
+| Vérification | sur le PC (WSL) : hax-lib 0.4.1, F* v2026.03.24, sur une **copie séparée** de libcrux (commit 1d6a3dd) |
+
+Un petit programme, le **harnais**, fait tourner une boucle de 4 essais au maximum :
+1. il donne au modèle la fonction **sans** `lax`, ses spécifications, les définitions F* utiles et
+   l'erreur F* ;
+2. le modèle répond avec la fonction complète ;
+3. le harnais la remplace dans la copie, relance hax puis F* ;
+4. si la preuve échoue, il renvoie la nouvelle erreur au modèle.
+
+Règles du jeu : `admit`, `assume` et `lax` sont refusés, les `requires`/`ensures` ne peuvent pas changer,
+et sans indice le modèle ne voit pas les fonctions voisines qui contiennent la solution. Avant chaque
+série, le harnais est validé **sans GPU** : l'état de départ doit échouer, la solution de référence
+doit réussir.
+
+### Résultats
+
+| Fonction | Ce qu'il fallait trouver | Sans indice | Avec indice |
+|---|---|:-:|:-:|
+| `barrett_reduce_simd_unit` (ML-DSA, `simd/portable/arithmetic.rs`) | `reveal_opaque` du prédicat de bornes | **0/4** | **1/1** : exemple `shift_left_then_reduce`, qui contient la ligne exacte |
+| `from_i16_array` (ML-KEM, `vector/portable/vector_type.rs`) | `Seq.lemma_eq_intro` (égalité de deux tableaux) | **0/4** | **0/4** : exemple `into_padded_array`, qui ne montre que le principe |
+
+Ce que le modèle a fait :
+- **barrett, sans indice** : bon diagnostic dès le premier essai (16 s), mais mauvaise correction
+  (il renforce l'invariant de boucle, ce qui bute sur la même opacité). Ensuite, il recopie la même
+  réponse ou réfléchit en boucle jusqu'à la limite (7,5 min, 32 000 jetons) sans écrire de code.
+  `reveal_opaque` n'apparaît jamais dans son raisonnement, alors que la consigne en contenait deux
+  exemples, appliqués à d'autres définitions ;
+- **barrett, avec indice** : correction **identique à l'octet près** à la nôtre, en 32 s, avec une
+  explication juste. F* vérifie le module ;
+- **from_i16_array** : il réécrit le code Rust (boucle, tableau `[array[0], …, array[15]]`) sans aider
+  le solveur. Une fois, il utilise `Seq.lemma_eq_intro` mais avec un module inventé
+  (`Rust_primitives.Array`) ; une autre fois, il approche le but (`assert` case par case) sans
+  conclure.
+
+**Ce qu'on en retient** :
+1. Le modèle **lit bien** les erreurs F*, mais **ne trouve pas seul** les astuces propres à F*.
+2. Il **recopie** une astuce quand l'exemple contient presque la solution ; il ne sait pas
+   l'**adapter** quand l'exemple ne donne que le principe.
+3. Face à l'échec, il part souvent dans une réflexion sans fin (3 des 4 séries échouées).
+4. **Limite** : deux fonctions, un modèle, un réglage. On ne peut pas généraliser.
+
+### Incidents, et ce qu'ils apprennent
+
+- **Un faux positif du harnais.** Une série a d'abord été déclarée « prouvée » à tort : F* s'était
+  arrêté sur une erreur de nom de module **dans la fonction cible**. Le critère tolérait une erreur,
+  celle d'une autre fonction qui échoue déjà dans le code d'origine (voir plus bas), sans vérifier
+  **où** elle se trouvait. Le critère a été corrigé : chaque erreur restante doit se trouver dans une
+  fonction déjà en échec, **et après** la cible dans le fichier. Il a été testé sur 4 cas connus, et la
+  série a été rejouée. Le succès de barrett n'est pas concerné, car l'ancien harnais exigeait que le
+  module entier soit vérifié. La leçon est la même qu'à l'étape 5 de ct-scan : un « tout va bien »
+  doit être vérifié autant qu'une alerte.
+- **Côté outillage** : la clé API RunPod a été refusée (401) sans raison trouvée, d'où le passage au
+  plugin RunPod officiel (connexion OAuth). Il a aussi fallu un en-tête `User-Agent`, car le proxy de
+  RunPod bloquait le client Python par défaut (403), des réponses en streaming, car le proxy coupe une
+  requête silencieuse au bout d'environ 100 s, et une requête de « chauffe », car la première requête
+  compile les noyaux CUDA (2 jetons/s).
+
+### Deux observations sur libcrux (à confirmer avant d'en parler aux mainteneurs)
+
+- **`subtract_reduce`** (ML-KEM, `polynomial.rs`, marquée `lax`) se vérifie **sans** `lax`, mais
+  lentement : une requête Z3 atteint sa limite (`rlimit 300`) au bout d'environ 250 s, puis passe une
+  fois découpée. C'est probablement la raison du `lax`.
+- **`from_bytes`** (ML-KEM, `vector_type.rs`, **non** marquée `lax`) **échoue** dans le code d'origine
+  (*Error 19*, précondition d'un décalage sur un entier secret). Cela pourrait venir de notre
+  environnement (hax-lib 0.4.1) : à vérifier d'abord.
+
+### Coût et traces
+
+| Série | Pod RunPod | Période (UTC) |
+|---|---|---|
+| pod créé à la main sur le site, avant que tout soit prêt | `8d5x4ysx0f1j33` | 13:17, terminé quelques minutes après |
+| barrett sans indice | `wuuq4qgigdkqus` | 13:47 → ~14:17 |
+| barrett avec indice | `k5c7hw74swwgs4` | 14:21 → ~14:33 |
+| from_i16_array sans + avec indice | `6mj6jerfky8vyb` | 15:38 → ~16:07 |
+| from_i16_array avec indice (rejouée) | `jjq3c76si9qqpp` | 16:12 → ~16:37 |
+
+**Total : 8,57 $** (solde RunPod passé de 55 $ à 46,43 $). Tous les pods ont été terminés.
+
+Les scripts et les journaux complets ne sont **pas dans ce dépôt**. Ils sont dans WSL, dans
+`~/runpod-exp/`, avec leur propre `README.md` détaillé. Chaque essai y a sa consigne, la réponse du
+modèle, son raisonnement complet, le patch et la sortie F* (`runs/<série>/`).
