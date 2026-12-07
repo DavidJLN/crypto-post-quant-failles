@@ -16,6 +16,8 @@ publish = false
 [dependencies]
 tesla-rid = { path = "../tesla-rid" }
 rid-trames = { path = "../rid-trames" }
+# Empreintes des fragments d'ancrage (même version que tesla-rid).
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 # Pour fabriquer la paire de clés du drone dans les tests (même version que tesla-rid).

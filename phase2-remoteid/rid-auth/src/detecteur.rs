@@ -2,19 +2,32 @@
 //! qu'il peut en dire.
 //!
 //! Deux phases :
-//! 1. **Amorçage** : il recolle les 17 fragments de l'ancrage, puis vérifie la signature ML-DSA
-//!    avec la clé publique du drone, installée à l'avance. Échec → on jette tout et on recommence
-//!    au cycle suivant. Les blocs reçus pendant ce temps sont inutilisables (`BlocAvantAncrage`) :
-//!    sans K_0 ni les paramètres, rien ne permet de les vérifier.
+//! 1. **Amorçage** : il recolle l'ancrage, puis vérifie la signature ML-DSA avec la clé publique
+//!    du drone, installée à l'avance. Les blocs reçus pendant ce temps sont inutilisables
+//!    (`BlocAvantAncrage`) : sans K_0 ni les paramètres, rien ne permet de les vérifier.
+//!
+//!    Pour recoller, il garde une **réserve** des derniers morceaux reçus (doublons écartés) et
+//!    quelques **têtes candidates**. Une tête est complète quand, pour chacun des 17 morceaux,
+//!    la réserve en contient un qui a l'empreinte annoncée : on vérifie alors la signature. Un
+//!    échec ne jette que cette tête. Ainsi :
+//!    - un faux morceau ne correspond à la tête d'aucun vrai drone : il est simplement ignoré ;
+//!    - une fausse tête cohérente (avec ses propres morceaux) coûte UNE vérification, puis elle
+//!      est jetée : le travail du détecteur croît comme le nombre de trames de l'attaquant, et
+//!      non comme le nombre de combinaisons possibles ;
+//!    - les têtes, les morceaux arrivent dans n'importe quel ordre ;
+//!    - quand les places de têtes sont pleines, on évince celle qui a le moins de morceaux
+//!      correspondants dans la réserve (à égalité, la plus ancienne) : des fausses têtes sans
+//!      morceaux n'évincent pas une vraie tête déjà nourrie.
 //! 2. **Vérification** : chaque trame bloc passe au récepteur TESLA de `tesla-rid`, avec comme
 //!    message les octets exacts de son Basic ID et de sa Location. Avant cela, l'identifiant du
 //!    Basic ID doit être celui de l'ancrage (`AutreIdentifiant` sinon).
 //!
-//! **Limite connue (déni de service)** : rien n'authentifie un fragment avant que l'ancrage soit
-//! complet. Un attaquant qui injecte un faux fragment empêche l'ancrage de passer. Mesuré sur le
-//! banc (`RESULTATS-2.3.md`, §2.3c.4) : un faux fragment toutes les 2 s suffit. C'est bien moins
-//! cher qu'un brouillage. Parade proposée, pas encore faite : une liste d'empreintes des
-//! fragments dans le fragment 0.
+//! **Ce qui reste possible (déni de service)** : saturer la mémoire. Pour chasser les vrais
+//! morceaux de la réserve, il faut y injecter plus de [`RESERVE`] morceaux distincts par cycle
+//! d'ancrage. Pour évincer une vraie tête, il faut des fausses têtes qui ont au moins autant de
+//! morceaux qu'elle. Dans les deux cas, l'attaquant doit émettre plus que le drone : on se
+//! rapproche du brouillage. Avant la tête d'empreintes, un faux fragment toutes les 2 s
+//! suffisait (`RESULTATS-2.3.md`, §2.3c.4).
 
 use rid_trames::auth::{PageAuth, Reassembleur};
 use rid_trames::message::{BasicId, Message, Position, TypeMessage, type_de};
@@ -28,9 +41,34 @@ use tesla_rid::recepteur::{Evenement, Raison, Recepteur};
 
 use crate::emission::message_authentifie;
 use crate::{
-    NOMBRE_FRAGMENTS, SOUS_TYPE_BLOC, SOUS_TYPE_FRAGMENT, TAILLE_ANCRAGE, TAILLE_FRAGMENT,
-    TAILLE_MESSAGE_AUTHENTIFIE, TYPE_AUTH,
+    FRAGMENTS_DONNEES, NOMBRE_FRAGMENTS, SOUS_TYPE_BLOC, SOUS_TYPE_FRAGMENT, TAILLE_ANCRAGE,
+    TAILLE_EMPREINTE, TAILLE_FRAGMENT, TAILLE_MESSAGE_AUTHENTIFIE, TAILLE_TETE, TYPE_AUTH,
+    empreinte,
 };
+
+/// Places de la réserve de morceaux (≈ 10 Ko). Un cycle d'ancrage en apporte 17 : la marge
+/// absorbe les faux morceaux d'un attaquant modeste.
+pub const RESERVE: usize = 64;
+/// Têtes candidates gardées en même temps.
+pub const TETES: usize = 8;
+
+/// Un morceau d'ancrage reçu, avec son empreinte calculée à l'arrivée.
+#[derive(Clone, Copy)]
+struct Morceau {
+    n: u8,
+    longueur: u8,
+    empreinte: [u8; TAILLE_EMPREINTE],
+    octets: [u8; TAILLE_FRAGMENT],
+    /// Numéro d'ordre de la dernière réception (pour évincer le plus ancien).
+    vu: u64,
+}
+
+/// Une tête candidate : les empreintes des morceaux n° 1 à 17.
+#[derive(Clone, Copy)]
+struct Tete {
+    empreintes: [[u8; TAILLE_EMPREINTE]; FRAGMENTS_DONNEES],
+    vu: u64,
+}
 
 /// Ce que le détecteur signale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +125,10 @@ pub enum Signal {
 pub struct Detecteur<const CAPACITE: usize> {
     cle: CleDeVerification,
     ecart_horloge_max_ms: u64,
-    ancrage: [u8; TAILLE_ANCRAGE],
-    recus: [bool; NOMBRE_FRAGMENTS],
+    reserve: [Option<Morceau>; RESERVE],
+    tetes: [Option<Tete>; TETES],
+    /// Compte les fragments reçus : sert d'horloge pour « le plus ancien ».
+    compteur: u64,
     verifie: Option<(Recepteur<CAPACITE>, [u8; TAILLE_IDENTIFIANT])>,
 }
 
@@ -140,8 +180,9 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
         Self {
             cle,
             ecart_horloge_max_ms,
-            ancrage: [0; TAILLE_ANCRAGE],
-            recus: [false; NOMBRE_FRAGMENTS],
+            reserve: [None; RESERVE],
+            tetes: [None; TETES],
+            compteur: 0,
             verifie: None,
         }
     }
@@ -197,41 +238,147 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
         }
     }
 
-    /// Un fragment d'ancrage.
-    fn fragment(&mut self, n: u8, total: u8, morceau: &[u8], rapport: &mut dyn FnMut(Signal)) {
+    /// Un fragment d'ancrage : la tête (n° 0) ou un morceau (n° 1 à 17).
+    fn fragment(&mut self, n: u8, total: u8, contenu: &[u8], rapport: &mut dyn FnMut(Signal)) {
         let n = usize::from(n);
-        let debut = n * TAILLE_FRAGMENT;
-        let attendu = TAILLE_FRAGMENT.min(TAILLE_ANCRAGE.saturating_sub(debut));
-        if usize::from(total) != NOMBRE_FRAGMENTS
-            || n >= NOMBRE_FRAGMENTS
-            || morceau.len() != attendu
-        {
+        let attendu = match n {
+            0 => TAILLE_TETE,
+            _ if n < NOMBRE_FRAGMENTS => {
+                TAILLE_FRAGMENT.min(TAILLE_ANCRAGE - (n - 1) * TAILLE_FRAGMENT)
+            }
+            _ => return rapport(Signal::Malforme),
+        };
+        if usize::from(total) != NOMBRE_FRAGMENTS || contenu.len() != attendu {
             return rapport(Signal::Malforme);
         }
         if self.verifie.is_some() {
             return; // ancrage déjà vérifié : les répétitions ne servent plus
         }
-        self.ancrage[debut..debut + attendu].copy_from_slice(morceau);
-        self.recus[n] = true;
-        if self.recus.iter().all(|&r| r) {
-            // Tout est là : on vérifie, puis on oublie les fragments quoi qu'il arrive.
-            self.recus = [false; NOMBRE_FRAGMENTS];
-            let (parametres, signature) = self.ancrage.split_at(TAILLE_PARAMETRES);
-            let resultat = match signature_depuis_octets(signature) {
-                Some(s) => verifier(parametres, &s, &self.cle),
-                None => Err(ErreurAncrage::SignatureInvalide),
-            };
-            match resultat {
-                Ok(ancrage) => {
-                    let identifiant = ancrage.parametres().identifiant;
-                    self.verifie = Some((
-                        Recepteur::nouveau(ancrage, self.ecart_horloge_max_ms),
-                        identifiant,
-                    ));
-                    rapport(Signal::AncrageComplet);
+        self.compteur += 1;
+        if n == 0 {
+            self.recevoir_tete(contenu, rapport);
+        } else {
+            self.recevoir_morceau(n, contenu, rapport);
+        }
+    }
+
+    fn recevoir_tete(&mut self, contenu: &[u8], rapport: &mut dyn FnMut(Signal)) {
+        let mut empreintes = [[0u8; TAILLE_EMPREINTE]; FRAGMENTS_DONNEES];
+        let (morceaux, _) = contenu.as_chunks::<TAILLE_EMPREINTE>();
+        empreintes.copy_from_slice(morceaux);
+        // Déjà candidate (le drone répète sa tête à chaque cycle) : on la rafraîchit seulement.
+        let compteur = self.compteur;
+        if let Some(t) = self
+            .tetes
+            .iter_mut()
+            .flatten()
+            .find(|t| t.empreintes == empreintes)
+        {
+            t.vu = compteur;
+            return;
+        }
+        // Une place libre, sinon celle de la tête la moins nourrie (à égalité, la plus ancienne).
+        let place = match self.tetes.iter().position(Option::is_none) {
+            Some(p) => p,
+            None => (0..TETES)
+                .min_by_key(|&i| self.tetes[i].map_or((0, 0), |t| (self.correspondances(&t), t.vu)))
+                .unwrap_or(0),
+        };
+        self.tetes[place] = Some(Tete {
+            empreintes,
+            vu: compteur,
+        });
+        // Ses morceaux sont peut-être déjà tous dans la réserve.
+        self.essayer(place, rapport);
+    }
+
+    fn recevoir_morceau(&mut self, n: usize, contenu: &[u8], rapport: &mut dyn FnMut(Signal)) {
+        let e = empreinte(n, contenu);
+        let compteur = self.compteur;
+        // Déjà en réserve : on le rafraîchit, rien de nouveau ne peut se compléter.
+        if let Some(m) = self
+            .reserve
+            .iter_mut()
+            .flatten()
+            .find(|m| usize::from(m.n) == n && m.empreinte == e)
+        {
+            m.vu = compteur;
+            return;
+        }
+        // Une place libre, sinon celle du morceau le plus anciennement vu.
+        let place = match self.reserve.iter().position(Option::is_none) {
+            Some(p) => p,
+            None => (0..RESERVE)
+                .min_by_key(|&i| self.reserve[i].map_or(0, |m| m.vu))
+                .unwrap_or(0),
+        };
+        let mut octets = [0u8; TAILLE_FRAGMENT];
+        octets[..contenu.len()].copy_from_slice(contenu);
+        self.reserve[place] = Some(Morceau {
+            n: n as u8,
+            longueur: contenu.len() as u8,
+            empreinte: e,
+            octets,
+            vu: compteur,
+        });
+        // Les têtes qui attendaient ce morceau sont peut-être complètes.
+        for i in 0..TETES {
+            if self.tetes[i].is_some_and(|t| t.empreintes[n - 1] == e) {
+                self.essayer(i, rapport);
+                if self.verifie.is_some() {
+                    return;
                 }
-                Err(e) => rapport(Signal::AncrageRefuse(e)),
             }
+        }
+    }
+
+    /// Le morceau n° `k` (1 à 17) d'empreinte `e`, s'il est en réserve.
+    fn trouver(&self, k: usize, e: &[u8; TAILLE_EMPREINTE]) -> Option<&Morceau> {
+        self.reserve
+            .iter()
+            .flatten()
+            .find(|m| usize::from(m.n) == k && m.empreinte == *e)
+    }
+
+    /// Nombre de morceaux de la tête `t` présents dans la réserve.
+    fn correspondances(&self, t: &Tete) -> usize {
+        (1..=FRAGMENTS_DONNEES)
+            .filter(|&k| self.trouver(k, &t.empreintes[k - 1]).is_some())
+            .count()
+    }
+
+    /// Si la tête `i` est complète : recolle l'ancrage et vérifie sa signature. La tête est
+    /// retirée dans les deux cas (un échec ne coûte qu'elle).
+    fn essayer(&mut self, i: usize, rapport: &mut dyn FnMut(Signal)) {
+        let Some(t) = self.tetes[i] else { return };
+        let mut ancrage = [0u8; TAILLE_ANCRAGE];
+        for k in 1..=FRAGMENTS_DONNEES {
+            let Some(m) = self.trouver(k, &t.empreintes[k - 1]) else {
+                return; // il en manque encore
+            };
+            let debut = (k - 1) * TAILLE_FRAGMENT;
+            let longueur = usize::from(m.longueur);
+            ancrage[debut..debut + longueur].copy_from_slice(&m.octets[..longueur]);
+        }
+        self.tetes[i] = None;
+        let (parametres, signature) = ancrage.split_at(TAILLE_PARAMETRES);
+        let resultat = match signature_depuis_octets(signature) {
+            Some(s) => verifier(parametres, &s, &self.cle),
+            None => Err(ErreurAncrage::SignatureInvalide),
+        };
+        match resultat {
+            Ok(ancrage) => {
+                let identifiant = ancrage.parametres().identifiant;
+                self.verifie = Some((
+                    Recepteur::nouveau(ancrage, self.ecart_horloge_max_ms),
+                    identifiant,
+                ));
+                // La réserve ne sert plus : on la vide (et les têtes avec).
+                self.reserve = [None; RESERVE];
+                self.tetes = [None; TETES];
+                rapport(Signal::AncrageComplet);
+            }
+            Err(e) => rapport(Signal::AncrageRefuse(e)),
         }
     }
 

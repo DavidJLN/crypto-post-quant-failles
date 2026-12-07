@@ -9,8 +9,8 @@ use tesla_rid::emetteur::Emetteur;
 use tesla_rid::format::TAILLE_BLOC;
 
 use crate::{
-    NOMBRE_FRAGMENTS, SOUS_TYPE_BLOC, SOUS_TYPE_FRAGMENT, TAILLE_ANCRAGE, TAILLE_FRAGMENT,
-    TAILLE_MESSAGE_AUTHENTIFIE, TYPE_AUTH,
+    NOMBRE_FRAGMENTS, SOUS_TYPE_BLOC, SOUS_TYPE_FRAGMENT, TAILLE_ANCRAGE, TAILLE_EMPREINTE,
+    TAILLE_FRAGMENT, TAILLE_MESSAGE_AUTHENTIFIE, TAILLE_TETE, TYPE_AUTH, empreinte, morceau,
 };
 
 /// Les messages d'une trame, prêts à être mis en paquet (`rid_trames::pack::encoder_pack`).
@@ -84,8 +84,19 @@ pub fn trame_bloc(
     Some(Trame::nouvelle(&b, &p, &charge, horodatage))
 }
 
-/// Trame « fragment » n° `n` (0 à 16) de l'ancrage. `None` si `n` est trop grand.
-/// La position de cette trame n'est PAS authentifiée.
+/// La tête de l'ancrage : l'empreinte de chaque morceau, du n° 1 au n° 17.
+pub fn tete(ancrage: &[u8; TAILLE_ANCRAGE]) -> [u8; TAILLE_TETE] {
+    let mut t = [0u8; TAILLE_TETE];
+    let (places, _) = t.as_chunks_mut::<TAILLE_EMPREINTE>();
+    for (k, place) in places.iter_mut().enumerate() {
+        *place = empreinte(k + 1, morceau(ancrage, k + 1));
+    }
+    t
+}
+
+/// Trame « fragment » n° `n` de l'ancrage : la tête pour `n = 0`, le morceau n° `n` pour
+/// `n` de 1 à 17. `None` si `n` est trop grand. La position de cette trame n'est PAS
+/// authentifiée.
 pub fn trame_fragment(
     basic_id: &BasicId,
     position: &Position,
@@ -96,17 +107,22 @@ pub fn trame_fragment(
     if n >= NOMBRE_FRAGMENTS {
         return None;
     }
-    let debut = n * TAILLE_FRAGMENT;
-    let morceau = &ancrage[debut..(debut + TAILLE_FRAGMENT).min(TAILLE_ANCRAGE)];
+    let la_tete;
+    let contenu: &[u8] = if n == 0 {
+        la_tete = tete(ancrage);
+        &la_tete
+    } else {
+        morceau(ancrage, n)
+    };
     let mut charge = [0u8; 3 + TAILLE_FRAGMENT];
     charge[0] = SOUS_TYPE_FRAGMENT;
     charge[1] = n as u8;
     charge[2] = NOMBRE_FRAGMENTS as u8;
-    charge[3..3 + morceau.len()].copy_from_slice(morceau);
+    charge[3..3 + contenu.len()].copy_from_slice(contenu);
     Some(Trame::nouvelle(
         &basic_id.encoder(),
         &position.encoder(),
-        &charge[..3 + morceau.len()],
+        &charge[..3 + contenu.len()],
         horodatage,
     ))
 }

@@ -210,8 +210,8 @@ rust-crypto/
     │   └── checkct/          étape 2.3b : driver cargo-checkct (7 points d'entrée, temps constant)
     ├── rid-trames/           étape 2.3c : trames F3411 + beacon Wi-Fi (no_std), 24 tests
     │   └── oracle/           tests seulement : opendroneid-core-c (C) compilée et appelée par FFI
-    ├── rid-auth/             étape 2.3c.2 : TESLA dans les trames (blocs, ancrage en 17 fragments,
-    │                         détecteur), 12 tests
+    ├── rid-auth/             étape 2.3c.2 : TESLA dans les trames (blocs, ancrage en 18 fragments
+    │                         dont une tête d'empreintes, détecteur), 15 tests
     ├── banc/                 étape 2.3c.3 : émetteur (légitime, usurpateur, rejeu, falsification) et
     │                         détecteur sur radios mac80211_hwsim, `preparer.sh`, `campagnes.sh`
     │                         (2.3c.4 : faux-fragments, mesures), 11 tests
@@ -980,8 +980,10 @@ par une seule signature **ML-DSA** par vol.
 > drone légitime passe intact ; seul le relais rapide (< d·T) passe, limite connue.
 > Mesures (2.3c.4) : 1re position authentifiée ≈ 17/(n − 1) + 2,5 s à n trames/s (8 s à 4/s) ;
 > l'ancrage ML-DSA multiplie le débit par 2,3 (0,15 % du canal) ; **un faux fragment toutes les
-> 2 s bloque l'amorçage**, attaque créée par la taille des signatures post-quantiques. Reste :
-> parade (empreintes des fragments), puis 2.4.
+> 2 s bloquait l'amorçage**, attaque créée par la taille des signatures post-quantiques. Parade
+> (2.3c.5) : une tête d'empreintes des fragments ; l'attaque ne marche plus, il faut désormais
+> plus de 8 faux fragments distincts par seconde (plus que le drone n'émet) pour saturer la
+> mémoire du détecteur ; coût : +5 % d'amorçage. Reste : 2.4.
 
 ### Le problème
 

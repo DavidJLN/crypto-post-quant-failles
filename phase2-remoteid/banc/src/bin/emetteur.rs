@@ -15,7 +15,8 @@
 //!   authentification. Avec `--decalage 0`, c'est aussi la **référence** : un drone Remote ID
 //!   ordinaire, pour mesurer ce que l'authentification ajoute.
 //! - **faux-fragments** : toutes les `periode-ms`, un fragment d'un faux ancrage (n° 0, 1, …,
-//!   16, 0…) : déni de service contre l'amorçage.
+//!   17, 0…) : déni de service contre l'amorçage. La fausse tête (n° 0) est cohérente avec les
+//!   faux morceaux : c'est l'attaque la plus forte contre la parade de la tête d'empreintes.
 //! - **rejeu** : écoute les beacons Remote ID des autres et les réémet `retard-ms` plus tard.
 //! - **falsification** : écoute, déplace le drone (latitude + `decalage` × 1e-7 °) et réémet
 //!   aussitôt, étiquette d'origine recopiée.
@@ -168,7 +169,10 @@ fn usurpateur(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
 fn faux_fragments(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     let duree_s: u64 = o.nombre("duree-s", 60)?;
     let periode_ms: u64 = o.nombre::<u64>("periode-ms", 1000)?.max(1);
-    let faux = faux_ancrage(maintenant_ms());
+    // --varie : un nouveau faux ancrage à chaque trame, donc des morceaux tous différents, pour
+    // tenter de saturer la réserve du détecteur. Sans : un seul faux ancrage, cohérent.
+    let varie = o.drapeau("varie");
+    let mut faux = faux_ancrage(maintenant_ms());
     let debut = maintenant_ms();
     let trajectoire = Trajectoire::paris();
     let mut k = 0;
@@ -176,6 +180,9 @@ fn faux_fragments(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     while t < debut + duree_s * 1000 {
         t += periode_ms;
         attendre(t);
+        if varie {
+            faux = faux_ancrage(t ^ ((k as u64) << 48));
+        }
         let position = trajectoire.position((t - debut) as f64 / 1000.0);
         let trame = trame_fragment(&basic_id(), &position, &faux, k, horodatage_f3411(t))
             .expect("fragment dans les bornes");

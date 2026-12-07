@@ -27,16 +27,16 @@ fn calendrier_un_bloc_puis_des_fragments_a_tour_de_role() {
             (875, Contenu::Fragment(2)),
         ]
     );
-    // Intervalle 6 : fragments 15, 16, puis on recommence à 0.
+    // Intervalle 7 : fragments 18 % 18 = 0, 1, 2 : on a recommencé (18 fragments, tête comprise).
     let fragments: Vec<_> = c
-        .creneaux(6)
+        .creneaux(7)
         .filter_map(|(_, contenu)| match contenu {
             Contenu::Fragment(n) => Some(n),
             Contenu::Bloc => None,
         })
         .collect();
-    assert_eq!(fragments, [15, 16, 0]);
-    // Chaque fragment revient tous les 17 créneaux de fragment.
+    assert_eq!(fragments, [0, 1, 2]);
+    // Chaque fragment revient tous les 18 créneaux de fragment.
     let tous: Vec<_> = (1..=20)
         .flat_map(|i| c.creneaux(i))
         .filter_map(|(_, contenu)| match contenu {
@@ -55,20 +55,20 @@ fn calendrier_refuse_moins_de_deux_trames_par_intervalle() {
     assert!(Calendrier::nouveau(1000, 1).is_none());
     assert!(Calendrier::nouveau(1000, 0).is_none());
     assert!(Calendrier::nouveau(0, 4).is_none());
-    // Délai avant la 1re authentification : 17 fragments à (n − 1) par intervalle, puis d.
+    // Intervalles pour voir passer les 18 fragments (tête + 17 morceaux) à (n − 1) par intervalle.
     assert_eq!(
         Calendrier::nouveau(1000, 4).unwrap().intervalles_amorcage(),
         6
     );
     assert_eq!(
-        Calendrier::nouveau(1000, 18)
+        Calendrier::nouveau(1000, 19)
             .unwrap()
             .intervalles_amorcage(),
         1
     );
     assert_eq!(
         Calendrier::nouveau(1000, 2).unwrap().intervalles_amorcage(),
-        17
+        18
     );
 }
 
@@ -150,7 +150,7 @@ fn faux_ancrage_recolle_puis_refuse() {
     // Pseudo-aléatoire mais reproductible : même graine, mêmes octets.
     assert_eq!(faux_ancrage(5), faux_ancrage(5));
     assert_ne!(faux_ancrage(5), faux_ancrage(6));
-    // Ses 17 fragments sont bien reçus comme des fragments, mais l'ancrage est refusé.
+    // Ses 18 fragments (tête cohérente comprise) sont recollés, mais l'ancrage est refusé.
     let (_, publique) = paire(1);
     let mut det = Detecteur::<4>::nouveau(publique, 50);
     let faux = faux_ancrage(5);

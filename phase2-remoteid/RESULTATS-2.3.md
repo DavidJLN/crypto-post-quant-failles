@@ -194,6 +194,7 @@ d'authentification, pour mesurer le vrai délai d'amorçage et exposer l'ancrage
 | c.2 | Transport de l'ancrage et des blocs TESLA dans les pages d'authentification ; lier l'identifiant | ✅ |
 | c.3 | Binaires émetteur (4 modes) et détecteur, sur trois radios `mac80211_hwsim` | ✅ |
 | c.4 | Campagnes de mesure : délai d'amorçage, octets ajoutés, déni de service par faux fragments | ✅ |
+| c.5 | Parade au déni de service : tête d'empreintes, réserve de morceaux ; mesurée sur le banc | ✅ |
 
 ### 2.3c.1 Les trames : `rid-trames`
 
@@ -521,12 +522,106 @@ fraction de milliseconde sur PC, non mesuré ici). Le
    pratique, mais l'adresse MAC se falsifie.
 
 La parade 2 est la plus prometteuse. Elle peut se tester sur ce banc avec la même campagne.
+Elle a été faite en c.5.
+
+### 2.3c.5 La parade : une tête d'empreintes
+
+**Le format** (rid-auth) : l'ancrage voyage désormais en **18 fragments**.
+- Le n° 0, la **tête**, porte 17 empreintes de 8 octets, soit 136 octets.
+- Les n° 1 à 17, les **morceaux**, portent l'ancrage comme avant.
+- Empreinte d'un morceau = SHA-256(« rid-auth fragment v1 » ‖ numéro ‖ morceau), tronqué à
+  8 octets. Le numéro y entre : un vrai morceau ne peut pas être déplacé.
+- Pourquoi 8 octets suffisent : pour imiter un vrai morceau, il faudrait une seconde préimage,
+  environ 2⁶⁴ calculs pendant le vol. Et le résultat ne serait qu'un déni de service, pas une
+  falsification, parce que la signature reste vérifiée.
+
+**Le détecteur** (`rid_auth::detecteur`) :
+- Il garde une **réserve** des 64 derniers morceaux distincts. Un doublon ne prend pas de place :
+  il rafraîchit son original. Quand la réserve est pleine, le morceau vu le moins récemment sort.
+- Il garde **8 têtes candidates**. Quand il faut évincer une tête, c'est celle qui a le moins de
+  morceaux correspondants dans la réserve, et à égalité la plus ancienne.
+- Une tête est complète quand chacune de ses 17 empreintes trouve son morceau dans la réserve.
+  Il vérifie alors la signature ML-DSA, et un échec ne jette que cette tête.
+- Mémoire : environ 11 Ko, sans allocation (toujours `no_std`).
+
+**Tests** (rid-auth, écrits d'abord : ils échouaient à la compilation). Ils sont passés de 12 à 15 :
+
+| Test | Ce qu'il vérifie |
+|---|---|
+| `ancrage_en_une_tete_et_17_morceaux_qui_tiennent_dans_un_paquet` | 18 fragments ; la tête = les empreintes dans l'ordre ; le numéro entre dans l'empreinte |
+| `vol_complet_authentifie_apres_l_amorcage` (modifié) | ancrage complet au 18ᵉ fragment (+700 ms au lieu de +500) ; positions 7 à 18 authentifiées |
+| `fragment_corrompu_ignore_puis_cycle_suivant_accepte` (modifié) | un morceau corrompu est ignoré, **sans** vérification inutile de la signature ; l'ancrage passe dès que le morceau revient propre |
+| `faux_fragments_n_empechent_plus_l_amorcage` | un faux fragment après **chaque** vrai, fausse tête cohérente comprise : même instant d'ancrage, mêmes positions authentifiées |
+| `la_tete_arrivee_apres_ses_morceaux_les_retrouve` | morceaux d'abord, puis 20 fausses têtes, puis la vraie : elle retrouve tout dans la réserve |
+| `une_tete_qui_a_des_morceaux_n_est_pas_evincee_par_des_tetes_vides` | 20 fausses têtes sans morceaux n'évincent pas la vraie, qui en a déjà 5 |
+
+Mutation : si l'éviction ne regarde que l'âge (et plus les morceaux), le dernier test échoue. La
+mutation a ensuite été annulée.
+
+**Sur le banc.** Mêmes conditions qu'en c.4 : drone à 4 trames par seconde pendant 40 s,
+2 essais par ligne. Le mode `faux-fragments` émet maintenant un faux ancrage *cohérent* (fausse
+tête et faux morceaux qui vont ensemble). L'option `--varie` tire au contraire un nouveau faux
+ancrage à chaque trame, pour remplir la réserve de morceaux tous différents.
+
+| Attaque | Faux/s | Ancrage vérifié après | Ancrages refusés | Positions authentifiées | Avant la parade |
+|---|---|---|---|---|---|
+| aucune | 0 | 6,2 s / 6,1 s | 0 | 32 / 32 | 32 / 32 |
+| faux ancrage cohérent, 1 trame / 5 s | 0,2 | 5,9 s / 6,8 s | 0 | 32 / 32 | 9 / 4 |
+| idem, 1 trame / 2 s | 0,5 | 6,7 s / 6,6 s | 0 | **32 / 32** | **0 / 0** |
+| idem, 1 trame / s | 1 | 6,5 s / 6,4 s | 0 | **32 / 32** | 0 / 21 |
+| idem, 4 trames / s | 4 | 6,3 s / 6,2 s | 2 / 2 | **32 / 32** | **0 / 0** |
+| morceaux tous différents | 4 | 6,1 s / 6,0 s | 0 | 32 / 32 | — |
+| idem | 10 | jamais / 40,7 s | 0 | **0 / 0** | — |
+| idem | 20 | jamais | 0 | 0 / 0 | — |
+| idem | 50 | jamais | 0 | 0 / 0 | — |
+
+Ce que disent ces chiffres :
+- **L'attaque de la c.4 ne marche plus.** Jusqu'à 4 faux fragments par seconde, autant que le
+  drone émet de trames, le drone passe comme sans attaque. Les « 2 refusés » de la ligne à
+  4/s correspondent au faux ancrage, complété deux fois puis rejeté : deux vérifications ML-DSA
+  en 40 s.
+- **Ce qui reste, c'est la saturation de la réserve.** Il faut des morceaux tous différents, à
+  un rythme qui chasse un vrai morceau avant que son cycle se termine. Calcul : la réserve garde
+  64 morceaux ; avec r faux morceaux par seconde plus les 3 vrais, un morceau y reste environ
+  64/(r + 3) s. Il faut que ce soit moins qu'un cycle de 6 s, donc **r > 64/6 − 3 ≈ 8 trames/s**.
+  C'est cohérent avec la mesure : sans effet à 4/s, bloqué à 10/s.
+- **Le coût de l'attaque est multiplié par environ 16** : 8 trames par seconde au lieu de 0,5,
+  soit environ 2,3 Ko/s, deux fois plus que tout ce qu'émet le drone. L'attaquant doit
+  désormais parler plus fort que le drone : on se rapproche du brouillage. Et ce seuil croît
+  linéairement avec la réserve : 640 places (100 Ko, rien pour un téléphone) le porteraient à
+  environ 100 trames/s.
+- **Une amélioration possible, non faite.** À l'éviction, garder en priorité les morceaux qui
+  correspondent à une tête candidate. Des morceaux au hasard ne correspondent à aucune tête :
+  ils ne chasseraient plus que d'autres morceaux au hasard, et la vraie tête recollerait ses
+  morceaux en au plus deux cycles. L'attaquant devrait alors entretenir de fausses têtes
+  partiellement nourries, ce qui coûte bien plus cher. À tester avec la même campagne.
+
+**Coût de la parade sur l'amorçage** (5 essais par valeur de n, détecteur démarré au hasard
+dans le cycle) : un fragment de plus par cycle, soit 18/17 = +6 % prévu.
+
+| n (trames/s) | prévu 18/(n − 1) | ancrage, avant → après | 1re position authentifiée, avant → après |
+|---|---|---|---|
+| 2 | 18,0 s | 16,5 → 17,4 s | 19,0 → 19,9 s |
+| 3 | 9,0 s | 8,3 → 8,8 s | 10,9 → 11,3 s |
+| 4 | 6,0 s | 5,5 → 5,8 s | 8,0 → 8,3 s |
+| 6 | 3,6 s | 3,3 → 3,5 s | 5,9 → 5,9 s |
+| 10 | 2,0 s | 1,8 → 1,9 s | 4,3 → 4,3 s |
+| 18 | 1,1 s | 1,3 → 1,2 s | 3,4 → 4,0 s |
+
+Le coût mesuré est de +4 à +7 % sur l'ancrage, comme prévu. La 1re position authentifiée bouge
+moins, parce qu'elle attend aussi la prochaine trame bloc. À n = 18, la dispersion est plus
+grande que l'écart. En octets, la tête ajoute une trame de 284 octets par cycle, soit environ
+1 % du débit à n = 4.
+
+**Reproduire** : `bash phase2-remoteid/banc/campagnes.sh deni amorcage` (après `preparer.sh`).
+Les mesures d'avant la parade ont été gardées hors du dépôt, dans
+`~/banc-rid/mesures/*-avant-tete.csv`.
 
 ## Vérifications
 
 - `banc` : 11 tests, clippy sans avertissement, `cargo fmt` ; essais sur `mac80211_hwsim`
   ci-dessus.
-- `rid-auth` : 12 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
+- `rid-auth` : 15 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
   `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 - `rid-trames` : 24 tests (oracle 7, format 17), clippy sans avertissement, `cargo fmt`.
   Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
@@ -537,6 +632,6 @@ La parade 2 est la plus prometteuse. Elle peut se tester sur ce banc avec la mê
 
 ## Reste à faire
 
-- **Parade au déni de service par faux fragments** (§2.3c.4, parade 2 : liste d'empreintes dans
-  le fragment 0), puis la même campagne `deni` pour la valider.
-- Puis l'étape 2.4 : comparaison avec DRIP, rédaction.
+- En option : protéger, dans la réserve, les morceaux qui correspondent à une tête (§2.3c.5),
+  puis relancer la campagne `deni`.
+- L'étape 2.4 : comparaison avec DRIP, rédaction.

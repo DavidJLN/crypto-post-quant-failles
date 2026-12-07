@@ -8,7 +8,7 @@
 #
 # 1. amorcage : délai avant l'ancrage vérifié et avant la 1re position authentifiée, selon le
 #    nombre n de trames par seconde. Le détecteur démarre à un instant tiré au hasard dans le
-#    cycle des 17 fragments, comme un détecteur qui arrive en plein vol.
+#    cycle des fragments d'ancrage, comme un détecteur qui arrive en plein vol.
 # 2. octets   : octets 802.11 émis par seconde, drone authentifié (plusieurs n) contre un drone
 #    Remote ID ordinaire (même cadence, sans authentification).
 # 3. deni     : déni de service par faux fragments, à plusieurs cadences d'attaque.
@@ -36,7 +36,7 @@ amorcage() {
   local f=$M/amorcage.csv
   echo "n,essai,attente_ms,ancrage_ms,premiere_ms" > "$f"
   for n in 2 3 4 6 10 18; do
-    local cycle=$(( (17 + n - 2) / (n - 1) ))   # ceil(17 / (n − 1)) secondes
+    local cycle=$(( (18 + n - 2) / (n - 1) ))   # ceil(18 / (n − 1)) secondes (tête + 17 morceaux)
     for e in $(seq 1 "$ESSAIS"); do
       local attente=$(( RANDOM % (cycle * 1000) ))
       local ecoute=$(( cycle + 6 ))
@@ -65,25 +65,29 @@ octets() {
   done
 }
 
+# Attaques testées : « période en ms » ou « période:varie » (morceaux tous différents, pour
+# saturer la réserve). 0 = sans attaque. Liste modifiable par la variable DENI.
 deni() {
   local f=$M/deni.csv
   local d=40
-  echo "periode_ms,essai,faux_emis,ancrage_ms,refus,authentifies" > "$f"
-  for p in 0 5000 2000 1000 250; do
+  echo "attaque,essai,faux_emis,ancrage_ms,refus,authentifies" > "$f"
+  for a in ${DENI:-0 5000 2000 1000 250 250:varie 100:varie 50:varie 20:varie}; do
+    local p=${a%%:*} option=
+    [ "$a" != "$p" ] && option=--varie
     for e in 1 2; do
       drone --trames 4 --duree-s "$d"
-      local log=$J/deni-p$p-e$e.log
+      local log=$J/deni-${a/:/-}-e$e.log
       "$B/detecteur" --interface wlan1 --cle-publique "$CLE" --duree-s $(( d + 2 )) > "$log" 2>&1 &
       local faux=0
       if [ "$p" -gt 0 ]; then
-        "$B/emetteur" --mode faux-fragments --interface wlan2 --periode-ms "$p" --duree-s "$d" > "$J/attaquant.log" 2>&1
+        "$B/emetteur" --mode faux-fragments --interface wlan2 --periode-ms "$p" $option --duree-s "$d" > "$J/attaquant.log" 2>&1
         faux=$(sed -n 's/^faux-fragments : \([0-9]*\) trames.*/\1/p' "$J/attaquant.log")
       fi
       wait
       local refus authentifies
       refus=$(grep -E 'ancrage_refuse' "$log" | awk '{s += $NF} END {print s + 0}')
       authentifies=$(grep -E ' authentifie ' "$log" | awk '{s += $NF} END {print s + 0}')
-      echo "$p,$e,$faux,$(delai 'ancrage vérifié après' "$log"),$refus,$authentifies" | tee -a "$f"
+      echo "$a,$e,$faux,$(delai 'ancrage vérifié après' "$log"),$refus,$authentifies" | tee -a "$f"
     done
   done
 }

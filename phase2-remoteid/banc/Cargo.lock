@@ -138,6 +138,7 @@ name = "rid-auth"
 version = "0.1.0"
 dependencies = [
  "rid-trames",
+ "sha2",
  "tesla-rid",
 ]
 

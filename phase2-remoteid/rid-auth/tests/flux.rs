@@ -3,12 +3,16 @@
 //! Calendrier des tests (intervalles d'une seconde, d = 2) : dans chaque intervalle i, une trame
 //! « bloc » à +100 ms (Basic ID, Location, bloc TESLA de l'intervalle i), puis trois trames
 //! « fragment » à +300, +500 et +700 ms (Basic ID, Location, un fragment de l'ancrage, à tour de
-//! rôle). L'ancrage (17 fragments) est donc complet pendant l'intervalle 6.
+//! rôle). L'ancrage (18 fragments : la tête, puis 17 morceaux) est donc complet à la fin de
+//! l'intervalle 6.
 
 use ml_dsa::{KeyGen, MlDsa44};
 use rid_auth::detecteur::{Detecteur, Signal};
-use rid_auth::emission::{ancrage_en_octets, trame_bloc, trame_fragment};
-use rid_auth::{NOMBRE_FRAGMENTS, TAILLE_ANCRAGE, TAILLE_FRAGMENT};
+use rid_auth::emission::{ancrage_en_octets, tete, trame_bloc, trame_fragment};
+use rid_auth::{
+    FRAGMENTS_DONNEES, NOMBRE_FRAGMENTS, TAILLE_ANCRAGE, TAILLE_EMPREINTE, TAILLE_FRAGMENT,
+    empreinte,
+};
 use rid_trames::message::{BasicId, Position};
 use rid_trames::pack::{MESSAGES_MAX, TAILLE_MAX_PACK, encoder_pack};
 use tesla_rid::ancrage::{CleDeVerification, ErreurAncrage, signer};
@@ -158,12 +162,30 @@ fn authentifies(vus: &[Vu]) -> Vec<u32> {
 // --- Format ---
 
 #[test]
-fn ancrage_en_17_fragments_qui_tiennent_dans_un_paquet() {
+fn ancrage_en_une_tete_et_17_morceaux_qui_tiennent_dans_un_paquet() {
     assert_eq!(TAILLE_ANCRAGE, 57 + 2420);
     assert_eq!(TAILLE_FRAGMENT, 152);
-    assert_eq!(NOMBRE_FRAGMENTS, TAILLE_ANCRAGE.div_ceil(TAILLE_FRAGMENT));
-    assert_eq!(NOMBRE_FRAGMENTS, 17);
+    assert_eq!(FRAGMENTS_DONNEES, TAILLE_ANCRAGE.div_ceil(TAILLE_FRAGMENT));
+    assert_eq!(FRAGMENTS_DONNEES, 17);
+    assert_eq!(NOMBRE_FRAGMENTS, 18);
     let d = drone(1);
+    // La tête : l'empreinte de chaque morceau, dans l'ordre (136 octets, tient dans un fragment).
+    let t = tete(&d.ancrage);
+    assert_eq!(t.len(), FRAGMENTS_DONNEES * TAILLE_EMPREINTE);
+    assert!(t.len() <= TAILLE_FRAGMENT);
+    for k in 1..=FRAGMENTS_DONNEES {
+        let debut = (k - 1) * TAILLE_FRAGMENT;
+        let morceau = &d.ancrage[debut..(debut + TAILLE_FRAGMENT).min(TAILLE_ANCRAGE)];
+        assert_eq!(
+            t[(k - 1) * TAILLE_EMPREINTE..k * TAILLE_EMPREINTE],
+            empreinte(k, morceau)
+        );
+    }
+    // L'empreinte dépend du numéro : un morceau déplacé ne correspond plus.
+    assert_ne!(
+        empreinte(1, &d.ancrage[..152]),
+        empreinte(2, &d.ancrage[..152])
+    );
     for n in 0..NOMBRE_FRAGMENTS {
         let f = trame_fragment(&basic_id(), &position(1), &d.ancrage, n, 0).unwrap();
         assert!(f.messages().len() <= MESSAGES_MAX, "fragment {n}");
@@ -190,12 +212,12 @@ fn vol_complet_authentifie_apres_l_amorcage() {
     let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
     let vus = recevoir(&mut det, &vol(&d, 20));
 
-    // L'ancrage est complet au 17e fragment : 6e intervalle, 2e trame fragment (+500 ms).
+    // L'ancrage est complet au 18e fragment : 6e intervalle, 3e trame fragment (+700 ms).
     let complet: Vec<_> = vus
         .iter()
         .filter(|v| matches!(v, Vu::AncrageComplet(_)))
         .collect();
-    assert_eq!(complet, [&Vu::AncrageComplet(T0 + 6 * DUREE + 500)]);
+    assert_eq!(complet, [&Vu::AncrageComplet(T0 + 6 * DUREE + 700)]);
     assert!(det.ancrage_recu());
 
     // Les blocs des intervalles 1 à 6 sont arrivés avant l'ancrage : inutilisables.
@@ -255,7 +277,7 @@ fn fragments_dans_le_desordre_et_repetes() {
 // --- Attaques et erreurs ---
 
 #[test]
-fn fragment_corrompu_ancrage_refuse_puis_cycle_suivant_accepte() {
+fn fragment_corrompu_ignore_puis_cycle_suivant_accepte() {
     let d = drone(1);
     let mut trames = vol(&d, 12);
     // Un octet de la signature retourné dans la 1re trame portant le fragment 8 (1er cycle) :
@@ -268,9 +290,104 @@ fn fragment_corrompu_ancrage_refuse_puis_cycle_suivant_accepte() {
     trames[k].1[dernier - 3] ^= 0x01;
     let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
     let vus = recevoir(&mut det, &trames);
-    assert!(vus.contains(&Vu::AncrageRefuse(ErreurAncrage::SignatureInvalide)));
-    // Le 2e cycle (fragments propres) complète l'ancrage : 12e intervalle au plus tard.
-    assert!(vus.iter().any(|v| matches!(v, Vu::AncrageComplet(_))));
+    // Le morceau corrompu ne correspond pas à son empreinte : il est ignoré, sans vérification
+    // inutile de la signature.
+    assert!(!vus.iter().any(|v| matches!(v, Vu::AncrageRefuse(_))));
+    // L'ancrage passe dès que le fragment 8 revient propre, au 2e cycle (fragment n° 26 du vol :
+    // 9e intervalle, 3e trame fragment).
+    let complet: Vec<_> = vus
+        .iter()
+        .filter(|v| matches!(v, Vu::AncrageComplet(_)))
+        .collect();
+    assert_eq!(complet, [&Vu::AncrageComplet(T0 + 9 * DUREE + 700)]);
+}
+
+// --- Déni de service par faux fragments (mesuré en 2.3c.4) ---
+
+/// Un faux ancrage, cohérent (sa tête correspond à ses morceaux) mais signé par personne.
+fn faux_ancrage() -> [u8; TAILLE_ANCRAGE] {
+    core::array::from_fn(|i| (i * 7 + 3) as u8)
+}
+
+#[test]
+fn faux_fragments_n_empechent_plus_l_amorcage() {
+    // Après CHAQUE fragment du drone, l'attaquant envoie le même numéro, tiré d'un faux ancrage
+    // (fausse tête comprise). Avant la parade, cela bloquait l'amorçage pour toujours.
+    let d = drone(1);
+    let faux = faux_ancrage();
+    let mut trames = Vec::new();
+    for (k, (t, p)) in vol(&d, 20).into_iter().enumerate() {
+        trames.push((t, p));
+        let (i, place) = (k / 4, k % 4); // 4 trames par intervalle : bloc puis 3 fragments
+        if place > 0 {
+            let n = (3 * i + place - 1) % NOMBRE_FRAGMENTS;
+            let f = trame_fragment(&basic_id(), &position(1), &faux, n, 0).unwrap();
+            trames.push((t + 50, paquet(f.messages())));
+        }
+    }
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    // Même instant d'ancrage que sans attaque, et les mêmes positions authentifiées.
+    let complet: Vec<_> = vus
+        .iter()
+        .filter(|v| matches!(v, Vu::AncrageComplet(_)))
+        .collect();
+    assert_eq!(complet, [&Vu::AncrageComplet(T0 + 6 * DUREE + 700)]);
+    assert_eq!(authentifies(&vus), (7..=18).collect::<Vec<_>>());
+}
+
+/// Les trames des fragments `numeros` de `ancrage`, une par milliseconde à partir de `t`.
+fn fragments(ancrage: &[u8; TAILLE_ANCRAGE], numeros: &[usize], t: u64) -> Vec<(u64, Vec<u8>)> {
+    numeros
+        .iter()
+        .enumerate()
+        .map(|(k, &n)| {
+            let f = trame_fragment(&basic_id(), &position(1), ancrage, n, 0).unwrap();
+            (t + k as u64, paquet(f.messages()))
+        })
+        .collect()
+}
+
+/// Une fausse tête : des empreintes quelconques, qui ne correspondent à aucun morceau.
+fn fausse_tete(graine: u8) -> Vec<u8> {
+    let mut a = faux_ancrage();
+    a[0] = graine; // un autre morceau 1, donc une autre tête
+    let f = trame_fragment(&basic_id(), &position(1), &a, 0, 0).unwrap();
+    paquet(f.messages())
+}
+
+#[test]
+fn la_tete_arrivee_apres_ses_morceaux_les_retrouve() {
+    // Morceaux d'abord, puis 20 fausses têtes, puis enfin la vraie : elle retrouve ses 17
+    // morceaux dans la réserve, et l'ancrage passe aussitôt.
+    let d = drone(1);
+    let mut trames = fragments(&d.ancrage, &(1..=FRAGMENTS_DONNEES).collect::<Vec<_>>(), T0);
+    for g in 0..20 {
+        trames.push((T0 + 100 + u64::from(g), fausse_tete(g)));
+    }
+    trames.extend(fragments(&d.ancrage, &[0], T0 + 200));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert_eq!(vus, [Vu::AncrageComplet(T0 + 200)]);
+}
+
+#[test]
+fn une_tete_qui_a_des_morceaux_n_est_pas_evincee_par_des_tetes_vides() {
+    // La vraie tête et ses 5 premiers morceaux, puis 20 fausses têtes (aucun morceau chacune),
+    // puis les 12 morceaux restants : la vraie tête a été gardée, l'ancrage passe.
+    let d = drone(1);
+    let mut trames = fragments(&d.ancrage, &[0, 1, 2, 3, 4, 5], T0);
+    for g in 0..20 {
+        trames.push((T0 + 100 + u64::from(g), fausse_tete(g)));
+    }
+    trames.extend(fragments(
+        &d.ancrage,
+        &(6..=FRAGMENTS_DONNEES).collect::<Vec<_>>(),
+        T0 + 200,
+    ));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert_eq!(vus, [Vu::AncrageComplet(T0 + 200 + 11)]);
 }
 
 #[test]
