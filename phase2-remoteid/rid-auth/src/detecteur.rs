@@ -11,8 +11,10 @@
 //!    Basic ID doit être celui de l'ancrage (`AutreIdentifiant` sinon).
 //!
 //! **Limite connue (déni de service)** : rien n'authentifie un fragment avant que l'ancrage soit
-//! complet. Un attaquant qui injecte sans cesse un faux fragment n° k empêche l'ancrage de passer.
-//! C'est l'équivalent d'un brouillage, contre lequel le protocole ne peut rien de toute façon.
+//! complet. Un attaquant qui injecte un faux fragment empêche l'ancrage de passer. Mesuré sur le
+//! banc (`RESULTATS-2.3.md`, §2.3c.4) : un faux fragment toutes les 2 s suffit. C'est bien moins
+//! cher qu'un brouillage. Parade proposée, pas encore faite : une liste d'empreintes des
+//! fragments dans le fragment 0.
 
 use rid_trames::auth::{PageAuth, Reassembleur};
 use rid_trames::message::{BasicId, Message, Position, TypeMessage, type_de};

@@ -193,7 +193,7 @@ d'authentification, pour mesurer le vrai délai d'amorçage et exposer l'ancrage
 | c.1 | Crate `rid-trames` : messages F3411, paquet, beacon Wi-Fi ; vérifié contre la référence C | ✅ |
 | c.2 | Transport de l'ancrage et des blocs TESLA dans les pages d'authentification ; lier l'identifiant | ✅ |
 | c.3 | Binaires émetteur (4 modes) et détecteur, sur trois radios `mac80211_hwsim` | ✅ |
-| c.4 | Campagnes de mesure : rejets par attaque, délai d'amorçage, octets ajoutés | à faire |
+| c.4 | Campagnes de mesure : délai d'amorçage, octets ajoutés, déni de service par faux fragments | ✅ |
 
 ### 2.3c.1 Les trames : `rid-trames`
 
@@ -274,9 +274,9 @@ charge de notre type), `AutreIdentifiant`, `Authentifie` (avec Basic ID et Locat
 
 **Limite connue (déni de service sur l'amorçage)** : rien n'authentifie un fragment avant que
 l'ancrage soit complet. Un attaquant qui injecte sans cesse un faux fragment n° k empêche
-l'ancrage de passer. C'est l'équivalent d'un brouillage, contre lequel le protocole ne peut rien.
-Une parade possible, non faite : garder plusieurs candidats par fragment et essayer les
-combinaisons.
+l'ancrage de passer. ~~C'est l'équivalent d'un brouillage, contre lequel le protocole ne peut
+rien.~~ **Corrigé par la mesure (2.3c.4)** : c'est bien moins cher qu'un brouillage. Un faux
+fragment toutes les 2 secondes suffit. Voir §2.3c.4 et les parades proposées.
 
 **Tests** (`tests/flux.rs`, 11, écrits d'abord). Calendrier simulé : par intervalle d'une seconde,
 une trame bloc à +100 ms puis 3 trames fragment à +300, +500 et +700 ms ; d = 2.
@@ -408,9 +408,123 @@ cd ~/banc-rid
 wait
 ```
 
+### 2.3c.4 Campagnes de mesure
+
+Script versionné : `banc/campagnes.sh` (sans sudo, après `preparer.sh`). Il écrit les CSV et les
+journaux dans `~/banc-rid/mesures/`. Mesures du 7 décembre 2026 sur `mac80211_hwsim` (WSL 2).
+
+Pour cette étape, le banc a gagné :
+- un compteur d'octets émis dans l'émetteur ;
+- un `--decalage` réglable pour l'usurpateur, avec 0 comme référence sans authentification ;
+- le mode d'attaque `faux-fragments`, qui s'appuie sur `attaque::faux_ancrage` (test écrit
+  d'abord : les 17 fragments d'un faux ancrage sont recollés puis refusés).
+
+#### 1. Délai d'amorçage selon le nombre de trames par seconde
+
+n trames par seconde, dont 1 bloc et n − 1 fragments. 5 essais par valeur de n. Le détecteur
+démarre à un instant tiré au hasard dans le cycle des fragments, comme un détecteur qui arrive
+en plein vol.
+
+| n (trames/s) | prévu 17/(n − 1) | ancrage vérifié : moyenne (min – max) | 1re position authentifiée : moyenne (min – max) |
+|---|---|---|---|
+| 2 | 17,0 s | 16,5 s (16,0 – 17,0) | 19,0 s (18,5 – 19,5) |
+| 3 | 8,5 s | 8,3 s (8,0 – 8,4) | 10,9 s (10,7 – 11,0) |
+| 4 | 5,7 s | 5,5 s (5,3 – 5,7) | 8,0 s (7,6 – 8,5) |
+| 6 | 3,4 s | 3,3 s (3,3 – 3,4) | 5,9 s (5,5 – 6,2) |
+| 10 | 1,9 s | 1,8 s (1,8 – 1,9) | 4,3 s (4,0 – 4,6) |
+| 18 | 1,0 s | 1,3 s (0,9 – 1,9) | 3,4 s (3,0 – 3,9) |
+
+- **L'ancrage suit 17/(n − 1) à quelques pour cent près, quel que soit l'instant d'arrivée.**
+  Les fragments tournent, donc 17 créneaux de fragment consécutifs les contiennent tous, où que
+  l'on commence. Un seul essai s'en écarte vraiment : n = 18, 1,86 s au lieu d'environ 1 s.
+  C'est probablement une trame manquée, qui coûte un cycle de plus. Cette cause n'a pas été
+  vérifiée.
+- **La 1re position authentifiée arrive entre 2,0 et 2,8 s après l'ancrage.** Il faut attendre
+  la prochaine trame bloc (moins d'1 s), puis d = 2 intervalles pour que sa clé soit révélée.
+  Au total, le délai vaut environ **17/(n − 1) + 2,5 s**.
+- Ordre de grandeur : à 4 trames par seconde, un détecteur qui arrive voit une première position
+  authentifiée au bout de **8 s**. À 10 trames par seconde, au bout de **4 s**. En dessous de
+  2 s, il faudrait un ancrage plus petit, ou une signature plus courte que ML-DSA-44.
+
+#### 2. Octets ajoutés
+
+Le drone émet pendant 20 s. On compte les octets des trames 802.11 (sans radiotap). La référence
+est un drone Remote ID ordinaire, avec Basic ID et Location, sans authentification.
+
+| Émetteur | Trames/s | Octets/s mesurés | Taille par trame |
+|---|---|---|---|
+| référence | 1 | 109 | 109 |
+| référence | 4 | 436 | 109 |
+| authentifié | 2 | 438 | bloc 159, fragment 284 (le n° 16, plus court : 184) |
+| authentifié | 4 | 996 | idem |
+| authentifié | 10 | 2 665 | idem |
+
+Les tailles mesurées sont exactement celles que donne le format : un beacon fait 59 + 25 × (nombre
+de messages) octets. Ce qu'ajoute l'authentification :
+- **le bloc TESLA : + 50 octets par seconde** (2 messages d'authentification), quel que soit n.
+  C'est le vrai coût de TESLA en régime établi ;
+- **l'ancrage : + 175 octets par trame fragment** (7 messages). C'est le coût de ML-DSA. Il
+  domine tout : à n = 4, 996 octets/s au lieu de 436, soit **× 2,3** pour le même nombre de
+  positions émises (les trames fragment portent aussi Basic ID et Location).
+
+En temps d'antenne, à 6 Mb/s (débit OFDM de base, préambule de 20 µs, symboles de 4 µs) :
+- trame ordinaire : 176 µs ;
+- bloc : 244 µs ;
+- fragment : 408 µs.
+
+À n = 4, cela fait environ **1,5 ms par seconde, soit 0,15 % du canal**, contre 0,07 % pour la
+référence. À n = 10, environ 0,4 %. Le coût en débit est donc négligeable pour le canal.
+L'enjeu, c'est le délai d'amorçage (§1).
+
+#### 3. Déni de service par faux fragments
+
+Drone à 4 trames par seconde pendant 40 s. Un attaquant émet un fragment d'un faux ancrage
+(numéros 0 à 16 à tour de rôle) toutes les `periode-ms`. 2 essais par période.
+
+| Faux fragment toutes les… | Faux émis | Ancrage vérifié après | Ancrages refusés | Positions authentifiées |
+|---|---|---|---|---|
+| (pas d'attaque) | 0 | 6,5 s / 6,4 s | 0 / 0 | 32 / 32 |
+| 5 s | 8 | 29,0 s / 34,4 s | 4 / 5 | 9 / 4 |
+| 2 s | 20 | **jamais** / **jamais** | 7 / 7 | **0** / **0** |
+| 1 s | 40 | **jamais** / 16,9 s | 7 / 2 | **0** / 21 |
+| 0,25 s | 160 | **jamais** / **jamais** | 11 / 11 | **0** / **0** |
+
+**C'est le résultat le plus important de l'étape 2.3.** Un faux fragment toutes les 2 secondes
+empêche l'amorçage pendant tout le vol. Cela représente 142 octets/s, soit environ 0,02 % du
+canal, sept fois moins que ce qu'émet le drone. Aucun détecteur ne vérifie alors aucune
+position : on retombe sur le Remote ID d'aujourd'hui, sans authentification.
+
+- **Ce n'est pas un brouillage**, contrairement à ce qu'affirmait la c.2. Le brouillage demande
+  d'émettre en continu, et il se voit. Ici, quelques trames bien formées suffisent, et elles se
+  noient dans le trafic.
+- **La cause tient à la taille de ML-DSA.** Une signature classique de 64 octets (DRIP,
+  RFC 9575) tient dans une seule trame, qui arrive entière ou pas du tout. Une signature
+  post-quantique de 2 420 octets doit être découpée. Or rien ne relie entre eux les fragments
+  d'une même signature avant qu'elle soit complète et vérifiée. **Le passage au post-quantique
+  crée donc une attaque qui n'existait pas avec les signatures classiques.**
+- L'essai « 1 s, 2ᵉ passage » qui réussit à 16,9 s est un coup de chance de phase entre les
+  deux cycles. Il ne change pas la conclusion.
+
+**Parades possibles (pas encore implémentées) :**
+1. **Plusieurs candidats par fragment.** Le détecteur garde toutes les versions vues de chaque
+   fragment et essaie les combinaisons. Mais un attaquant qui envoie une fausse version de
+   chaque fragment fait monter le nombre d'essais à 2¹⁷ : la parade ne tient pas seule.
+2. **Liste d'empreintes dans le fragment 0.** Le fragment 0 porterait, en plus des paramètres,
+   une empreinte courte (8 octets, donc 128 octets en tout) de chacun des fragments 1 à 16. Le
+   détecteur garde les versions du fragment 0. Pour chacune, il ne retient que les fragments qui
+   correspondent à ses empreintes. Le nombre de vérifications ML-DSA devient alors **linéaire**
+   (une par fausse version du fragment 0) au lieu d'exponentiel. Chaque vérification coûte une
+   trame à l'attaquant, et une vérification ML-DSA-44 est rapide (ordre de grandeur : une
+fraction de milliseconde sur PC, non mesuré ici). Le
+   fragment 0 grossit de 128 octets, peut-être un fragment de plus.
+3. **Séparer les sources** (adresse MAC, puissance reçue). C'est une heuristique utile en
+   pratique, mais l'adresse MAC se falsifie.
+
+La parade 2 est la plus prometteuse. Elle peut se tester sur ce banc avec la même campagne.
+
 ## Vérifications
 
-- `banc` : 10 tests, clippy sans avertissement, `cargo fmt` ; essais sur `mac80211_hwsim`
+- `banc` : 11 tests, clippy sans avertissement, `cargo fmt` ; essais sur `mac80211_hwsim`
   ci-dessus.
 - `rid-auth` : 12 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
   `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
@@ -423,7 +537,6 @@ wait
 
 ## Reste à faire
 
-- **2.3c.4** : campagnes de mesure sur le banc (plusieurs essais par point) :
-  - délai d'amorçage selon le nombre de trames par seconde ;
-  - octets ajoutés par l'authentification ;
-  - comportement sous déni de service par faux fragments.
+- **Parade au déni de service par faux fragments** (§2.3c.4, parade 2 : liste d'empreintes dans
+  le fragment 0), puis la même campagne `deni` pour la valider.
+- Puis l'étape 2.4 : comparaison avec DRIP, rédaction.

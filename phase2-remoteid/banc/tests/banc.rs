@@ -142,6 +142,36 @@ fn rejoueur_rend_chaque_trame_apres_le_retard_une_seule_fois() {
     assert!(r.dues(20_000).is_empty());
 }
 
+#[test]
+fn faux_ancrage_recolle_puis_refuse() {
+    use banc::attaque::faux_ancrage;
+    use rid_auth::detecteur::Detecteur;
+    use rid_auth::emission::trame_fragment;
+    // Pseudo-aléatoire mais reproductible : même graine, mêmes octets.
+    assert_eq!(faux_ancrage(5), faux_ancrage(5));
+    assert_ne!(faux_ancrage(5), faux_ancrage(6));
+    // Ses 17 fragments sont bien reçus comme des fragments, mais l'ancrage est refusé.
+    let (_, publique) = paire(1);
+    let mut det = Detecteur::<4>::nouveau(publique, 50);
+    let faux = faux_ancrage(5);
+    let b = BasicId {
+        type_aeronef: 2,
+        type_id: 1,
+        identifiant: [b'Z'; 20],
+    };
+    let p = Trajectoire::paris().position(1.0);
+    let mut signaux = Vec::new();
+    for n in 0..NOMBRE_FRAGMENTS {
+        let t = trame_fragment(&b, &p, &faux, n, 0).unwrap();
+        let mut sortie = [0u8; TAILLE_MAX_PACK];
+        let l = encoder_pack(t.messages(), &mut sortie).unwrap();
+        det.traiter(1000, &sortie[..l], 0, &mut |s, _| signaux.push(s));
+    }
+    assert_eq!(signaux.len(), 1);
+    assert!(matches!(signaux[0], Signal::AncrageRefuse(_)));
+    assert!(!det.ancrage_recu());
+}
+
 // --- Clés ---
 
 #[test]

@@ -22,6 +22,23 @@ pub fn falsifier(paquet: &[u8], decalage: i32) -> Option<Vec<u8>> {
     Some(faux)
 }
 
+/// Un faux ancrage : 2 477 octets pseudo-aléatoires (SplitMix64, reproductibles). Ses fragments
+/// ont le bon format, donc le détecteur les range comme les vrais : c'est le déni de service
+/// par faux fragments (voir `rid_auth::detecteur`, « limite connue »).
+pub fn faux_ancrage(graine: u64) -> [u8; rid_auth::TAILLE_ANCRAGE] {
+    let mut etat = graine;
+    let mut octets = [0u8; rid_auth::TAILLE_ANCRAGE];
+    for morceau in octets.chunks_mut(8) {
+        etat = etat.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = etat;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        morceau.copy_from_slice(&z.to_le_bytes()[..morceau.len()]);
+    }
+    octets
+}
+
 /// Rejoue chaque trame entendue, une seule fois, `retard_ms` plus tard.
 #[derive(Debug)]
 pub struct Rejoueur {

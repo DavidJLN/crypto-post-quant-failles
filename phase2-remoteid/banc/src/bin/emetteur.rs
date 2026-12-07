@@ -3,14 +3,19 @@
 //! ```text
 //! emetteur --mode legitime      --interface wlan0 [--duree-s 60] [--trames 4] [--graine-cle 1]
 //!                               [--cle-publique ~/banc-rid/cle-publique.bin]
-//! emetteur --mode usurpateur    --interface wlan2 [--duree-s 60] [--trames 4]
+//! emetteur --mode usurpateur    --interface wlan2 [--duree-s 60] [--trames 4] [--decalage 90000]
 //! emetteur --mode rejeu         --interface wlan2 [--duree-s 60] [--retard-ms 3000]
 //! emetteur --mode falsification --interface wlan2 [--duree-s 60] [--decalage 10000]
+//! emetteur --mode faux-fragments --interface wlan2 [--duree-s 60] [--periode-ms 1000]
 //! ```
 //!
 //! - **legitime** : TESLA + ancrage ML-DSA, selon le calendrier (1 bloc + n − 1 fragments par
 //!   seconde). Écrit la clé publique pour le détecteur (« pré-installation »).
-//! - **usurpateur** : même identifiant, positions décalées de 1 km, aucune authentification.
+//! - **usurpateur** : même identifiant, positions décalées (par défaut ≈ 1 km), aucune
+//!   authentification. Avec `--decalage 0`, c'est aussi la **référence** : un drone Remote ID
+//!   ordinaire, pour mesurer ce que l'authentification ajoute.
+//! - **faux-fragments** : toutes les `periode-ms`, un fragment d'un faux ancrage (n° 0, 1, …,
+//!   16, 0…) : déni de service contre l'amorçage.
 //! - **rejeu** : écoute les beacons Remote ID des autres et les réémet `retard-ms` plus tard.
 //! - **falsification** : écoute, déplace le drone (latitude + `decalage` × 1e-7 °) et réémet
 //!   aussitôt, étiquette d'origine recopiée.
@@ -22,13 +27,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use banc::attaque::{Rejoueur, falsifier};
+use banc::attaque::{Rejoueur, falsifier, faux_ancrage};
 use banc::calendrier::{Calendrier, Contenu};
 use banc::cles::{ecrire_cle_publique, paire};
 use banc::options::Options;
 use banc::radio::{Radio, adresse_mac};
 use banc::trajectoire::Trajectoire;
 use banc::{beacon, horodatage_f3411, maintenant_ms};
+use rid_auth::NOMBRE_FRAGMENTS;
 use rid_auth::emission::{Trame, ancrage_en_octets, trame_bloc, trame_fragment};
 use rid_trames::beacon::extraire;
 use rid_trames::message::BasicId;
@@ -76,6 +82,8 @@ struct Antenne {
     adresse: [u8; 6],
     sequence: u16,
     envoyees: u64,
+    /// Octets des trames 802.11 émises (sans l'en-tête radiotap, qui ne passe pas sur l'air).
+    octets: u64,
 }
 
 impl Antenne {
@@ -83,6 +91,7 @@ impl Antenne {
         let trame = beacon(self.adresse, self.sequence, self.sequence as u8, pack);
         self.sequence = (self.sequence + 1) & 0x0FFF;
         self.envoyees += 1;
+        self.octets += trame.len() as u64;
         self.radio.emettre(&trame)
     }
 }
@@ -139,6 +148,7 @@ fn legitime(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
 fn usurpateur(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     let duree_s: u64 = o.nombre("duree-s", 60)?;
     let trames: u64 = o.nombre("trames", 4)?;
+    let decalage: i32 = o.nombre("decalage", 90_000)?; // 90 000 × 1e-7 ° ≈ 1 km vers le nord
     let debut = maintenant_ms();
     let trajectoire = Trajectoire::paris();
     let mut t = debut;
@@ -146,10 +156,33 @@ fn usurpateur(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
         t += 1000 / trames.max(1);
         attendre(t);
         let mut position = trajectoire.position((t - debut) as f64 / 1000.0);
-        position.latitude += 90_000; // ≈ 1 km plus au nord
+        position.latitude += decalage;
         antenne
             .emettre(&paquet(&[basic_id().encoder(), position.encoder()]))
             .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Déni de service : un faux fragment toutes les `periode-ms`, numéros 0 à 16 à tour de rôle.
+fn faux_fragments(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
+    let duree_s: u64 = o.nombre("duree-s", 60)?;
+    let periode_ms: u64 = o.nombre::<u64>("periode-ms", 1000)?.max(1);
+    let faux = faux_ancrage(maintenant_ms());
+    let debut = maintenant_ms();
+    let trajectoire = Trajectoire::paris();
+    let mut k = 0;
+    let mut t = debut;
+    while t < debut + duree_s * 1000 {
+        t += periode_ms;
+        attendre(t);
+        let position = trajectoire.position((t - debut) as f64 / 1000.0);
+        let trame = trame_fragment(&basic_id(), &position, &faux, k, horodatage_f3411(t))
+            .expect("fragment dans les bornes");
+        antenne
+            .emettre(&paquet(trame.messages()))
+            .map_err(|e| e.to_string())?;
+        k = (k + 1) % NOMBRE_FRAGMENTS;
     }
     Ok(())
 }
@@ -192,14 +225,20 @@ fn principal() -> Result<(), String> {
         adresse: adresse_mac(&interface).map_err(|e| format!("{interface} : {e}"))?,
         sequence: 0,
         envoyees: 0,
+        octets: 0,
     };
     match mode.as_str() {
         "legitime" => legitime(&o, &mut antenne)?,
         "usurpateur" => usurpateur(&o, &mut antenne)?,
         "rejeu" | "falsification" => ecoute(&o, &mut antenne, &mode)?,
+        "faux-fragments" => faux_fragments(&o, &mut antenne)?,
         autre => return Err(format!("mode inconnu « {autre} »")),
     }
-    println!("{mode} : {} trames émises", antenne.envoyees);
+    // Ligne lue par les scripts de mesure : garder ce format.
+    println!(
+        "{mode} : {} trames émises, {} octets 802.11",
+        antenne.envoyees, antenne.octets
+    );
     Ok(())
 }
 

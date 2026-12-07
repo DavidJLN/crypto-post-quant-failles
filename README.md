@@ -213,7 +213,8 @@ rust-crypto/
     ├── rid-auth/             étape 2.3c.2 : TESLA dans les trames (blocs, ancrage en 17 fragments,
     │                         détecteur), 12 tests
     ├── banc/                 étape 2.3c.3 : émetteur (légitime, usurpateur, rejeu, falsification) et
-    │                         détecteur sur radios mac80211_hwsim, `preparer.sh`, 10 tests
+    │                         détecteur sur radios mac80211_hwsim, `preparer.sh`, `campagnes.sh`
+    │                         (2.3c.4 : faux-fragments, mesures), 11 tests
     └── simulateur/           étape 2.2 : vols simulés (pertes, horloge, attaquants), `--demo`
 ```
 
@@ -977,7 +978,10 @@ par une seule signature **ML-DSA** par vol.
 > ([`RESULTATS-2.3.md`](phase2-remoteid/RESULTATS-2.3.md)). Banc virtuel en service : sur de vraies
 > trames Wi-Fi (radios simulées), usurpation, falsification et rejeu tardif sont tous rejetés, le
 > drone légitime passe intact ; seul le relais rapide (< d·T) passe, limite connue.
-> Reste : campagnes de mesure (2.3c.4).
+> Mesures (2.3c.4) : 1re position authentifiée ≈ 17/(n − 1) + 2,5 s à n trames/s (8 s à 4/s) ;
+> l'ancrage ML-DSA multiplie le débit par 2,3 (0,15 % du canal) ; **un faux fragment toutes les
+> 2 s bloque l'amorçage**, attaque créée par la taille des signatures post-quantiques. Reste :
+> parade (empreintes des fragments), puis 2.4.
 
 ### Le problème
 
