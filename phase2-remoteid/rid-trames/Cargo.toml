@@ -1,0 +1,21 @@
+# Phase 2, étape 2.3c.1 : les trames Remote ID (ASTM F3411) et le beacon Wi-Fi qui les porte.
+#
+# Encodage et décodage, octet pour octet, des messages dont le banc virtuel a besoin : Basic ID
+# (l'identifiant), Location (la position), Authentication (les pages qui porteront les blocs TESLA
+# et l'ancrage), Message Pack (plusieurs messages dans une trame), et la trame 802.11 « beacon »
+# avec son élément propre au fournisseur (OUI ASTM FA:0B:BC, type 0x0D).
+#
+# `no_std` et sans allocation, comme tesla-rid : le même code pourra tourner sur la carte.
+# Les tests comparent chaque octet à la bibliothèque de référence opendroneid-core-c (l'« oracle »,
+# sous-crate `oracle/`, compilée seulement pour les tests).
+
+[package]
+name = "rid-trames"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+oracle-odid = { path = "oracle" }

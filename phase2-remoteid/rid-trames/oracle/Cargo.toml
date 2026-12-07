@@ -1,0 +1,16 @@
+# L'oracle des tests de rid-trames : la bibliothèque de référence opendroneid-core-c (Apache-2.0),
+# compilée par build.rs et appelée par FFI à travers une petite cale C (`cale.c`).
+#
+# Les sources C ne sont PAS copiées ici : build.rs les prend dans $ODID_SRC, par défaut
+# ~/depots/opendroneid-core-c (git clone https://github.com/opendroneid/opendroneid-core-c).
+# Version utilisée pour l'étape 2.3c : commit 9af94af (28 novembre 2026).
+
+[package]
+name = "oracle-odid"
+version = "0.1.0"
+edition = "2024"
+publish = false
+links = "opendroneid"
+
+[build-dependencies]
+cc = "1"

@@ -6,7 +6,7 @@
 |---|---|---|
 | 2.3a | Deux améliorations de `tesla-rid` tirées du simulateur : alarme d'horloge, points de reprise | ✅ |
 | 2.3b | Temps constant de l'émetteur et du récepteur sur la cible (cargo-checkct : ARM, RISC-V, x86) | ✅ |
-| 2.3c | Banc virtuel : trames Wi-Fi réelles sur radios simulées (`mac80211_hwsim`) | à faire |
+| 2.3c | Banc virtuel : trames Wi-Fi réelles sur radios simulées (`mac80211_hwsim`) | en cours |
 
 Comme toujours, les tests ont été écrits d'abord : ils ont échoué à la compilation (méthodes
 `alarme`, `pas_de_reprise`, `alarme_ms`, variante `HorlogeSuspecte` absentes), puis ont
@@ -182,8 +182,58 @@ unset CARGO_TARGET_DIR
 cargo checkct run --timeout 1800 --jobs 4 --checks control-flow,memory-access,dividend,divisor
 ```
 
+## 2.3c Le banc virtuel
+
+Décisions du 7 décembre 2026 : l'émetteur est d'abord écrit **en Rust** (le C avec FFI viendra
+quand une carte sera en vue), et l'ancrage ML-DSA voyage **dans les trames**, découpé en messages
+d'authentification, pour mesurer le vrai délai d'amorçage et exposer l'ancrage aux attaques.
+
+| Partie | Contenu | Statut |
+|---|---|---|
+| c.1 | Crate `rid-trames` : messages F3411, paquet, beacon Wi-Fi ; vérifié contre la référence C | ✅ |
+| c.2 | Transport de l'ancrage et des blocs TESLA dans les pages d'authentification ; lier l'identifiant | à faire |
+| c.3 | Binaires émetteur (4 modes) et détecteur, sur deux radios `mac80211_hwsim` | à faire |
+| c.4 | Campagnes de mesure : rejets par attaque, délai d'amorçage, octets ajoutés | à faire |
+
+### 2.3c.1 Les trames : `rid-trames`
+
+**Ce que c'est** : un crate `no_std` sans allocation (comme `tesla-rid`, pour pouvoir tourner sur
+la carte) qui encode et décode, octet pour octet :
+
+| Module | Contenu |
+|---|---|
+| `message` | en-tête commun (type sur 4 bits, version 2), **Basic ID** (identifiant), **Location** (champs gardés sous forme encodée, sans perte ; conversions en degrés, m, m/s avec les formules de la référence) |
+| `auth` | pages **Authentication** : `paginer` (1 à 255 octets → 1 à 12 pages ; page 0 : 17 octets + dernière page, longueur, horodatage ; pages suivantes : 23 octets), décodage avec les contrôles de la référence, `Reassembleur` (pages dans n'importe quel ordre, sur plusieurs trames) |
+| `pack` | **Message Pack** : 1 à 9 messages ; mêmes règles de contenu que la référence (au plus 2 Basic ID, 16 pages d'auth., 1 de chaque autre type) |
+| `beacon` | trame **beacon 802.11** : en-tête de gestion, champs fixes, SSID, débits, élément fournisseur (OUI FA:0B:BC, type 0x0D, compteur, paquet) ; `extraire` (robuste aux trames tronquées ou malformées) ; en-tête **radiotap** (`sans_radiotap`, `RADIOTAP_MINIMAL` pour l'émission) |
+
+**La source du format** : F3411 est payante, non lue. Le format vient de la bibliothèque de
+référence **opendroneid-core-c** (Apache-2.0, commit `9af94af` du 28 novembre 2026), celle
+qu'utilisent DroneSim et les applications Android de réception.
+
+**L'oracle** : plutôt que de se fier à notre lecture du C, les tests **appellent la référence
+elle-même**. Le sous-crate `rid-trames/oracle` la compile (`cc`, dans `build.rs`, sources prises dans
+`$ODID_SRC` ou `~/depots/opendroneid-core-c`, rien n'est copié) avec une petite cale C
+(`cale.c`, fonctions à arguments simples), et l'expose par FFI. Il n'est compilé que pour les
+tests (`dev-dependency`) : la bibliothèque elle-même reste sans C.
+
+**Tests** (écrits d'abord : échec de compilation, puis 1 échec qui venait d'une erreur du test
+lui-même, « 64 octets = 3 pages » alors qu'il en faut 4, la référence le confirme) :
+
+| Fichier | Tests | Ce qu'ils vérifient |
+|---|---|---|
+| `tests/oracle.rs` | 7 | Basic ID : mêmes octets que la référence. Location (4 jeux : courant, vitesse > 63,75 m/s et cap ouest, tout « inconnu », hémisphère sud-ouest et altitude maximale) : nos décodage + ré-encodage redonnent ses octets, nos grandeurs = son décodeur. Pages d'auth. pour 13 longueurs (1 à 255, autour des limites de page) : mêmes octets. Paquet : la référence le relit et le ré-encode à l'identique. **Beacon : mêmes octets que la référence** (sauf l'horodatage, pris sur l'horloge, recopié), et son beacon est relu par nous |
+| `tests/format.rs` | 17 | réassemblage dans l'ordre, à l'envers, avec pages manquantes, changement de type ; refus : pagination vide ou > 255 octets, page 0 incohérente, paquet vide, > 9 messages, 2 Location, tronqué, imbriqué ; beacon : SSID invalide, tampon court, autre OUI (format français), autre type de trame, **toutes les troncatures** ; radiotap |
+
+**Une limite notée dans le code** : F3411 ne relie pas entre elles les pages d'une même charge
+d'authentification (pas de numéro de charge). Si deux charges s'entremêlent, par perte ou parce
+qu'un attaquant injecte des pages, le réassembleur peut rendre un mélange des deux. C'est à la
+couche du dessus de le détecter : étiquette TESLA ou signature de l'ancrage (c.2).
+
 ## Vérifications
 
+- `rid-trames` : 24 tests (oracle 7, format 17), clippy sans avertissement, `cargo fmt`.
+  Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 - `tesla-rid` : 53 tests (chaîne 13, étiquettes 7, format 5, ancrage 7, protocole 21), clippy
   sans avertissement, `cargo fmt`. Compile sans std pour `riscv32imac-unknown-none-elf` et
   `thumbv7em-none-eabihf`.
@@ -191,6 +241,6 @@ cargo checkct run --timeout 1800 --jobs 4 --checks control-flow,memory-access,di
 
 ## Reste à faire
 
-- **2.3c** : le banc virtuel `mac80211_hwsim`.
+- **2.3c.2 à c.4** : transport de l'ancrage et des blocs, émetteur et détecteur, mesures.
 - **Lier l'identifiant** : vérifier que les messages authentifiés annoncent bien l'identifiant de
   l'ancrage (au décodage des messages F3411, en 2.3c).

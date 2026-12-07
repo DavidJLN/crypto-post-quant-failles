@@ -208,6 +208,8 @@ rust-crypto/
     ├── tesla-rid/            étape 2.2 : bibliothèque Rust no_std (chaîne, étiquettes, format,
     │   │                     ancrage ML-DSA, émetteur, récepteur) + 53 tests
     │   └── checkct/          étape 2.3b : driver cargo-checkct (7 points d'entrée, temps constant)
+    ├── rid-trames/           étape 2.3c : trames F3411 + beacon Wi-Fi (no_std), 24 tests
+    │   └── oracle/           tests seulement : opendroneid-core-c (C) compilée et appelée par FFI
     └── simulateur/           étape 2.2 : vols simulés (pertes, horloge, attaquants), `--demo`
 ```
 
