@@ -17,7 +17,8 @@
 //! ```
 //!
 //! L'identifiant lie la chaîne à UN drone : le récepteur devra vérifier que les messages
-//! authentifiés annoncent bien cet identifiant (travail de l'étape 2.3, au décodage F3411).
+//! authentifiés annoncent bien cet identifiant : c'est fait par le détecteur de `rid-auth`
+//! (étape 2.3c.2), qui compare le Basic ID de chaque trame bloc à cet identifiant.
 //!
 //! **Le type [`AncrageVerifie`] ne peut être fabriqué QUE par [`verifier`]** (son champ est
 //! privé). Comme le récepteur en exige un, il est impossible, par construction, de démarrer la
@@ -46,6 +47,22 @@ pub type CleDeSignature = SigningKey<MlDsa44>;
 pub type CleDeVerification = VerifyingKey<MlDsa44>;
 /// Signature de l'ancrage (2 420 octets une fois encodée).
 pub type SignatureAncrage = Signature<MlDsa44>;
+
+/// Taille d'une signature ML-DSA-44 encodée (FIPS 204, tableau 2).
+pub const TAILLE_SIGNATURE: usize = 2420;
+
+/// La signature en octets, pour la diffuser.
+pub fn signature_en_octets(signature: &SignatureAncrage) -> [u8; TAILLE_SIGNATURE] {
+    let mut o = [0u8; TAILLE_SIGNATURE];
+    o.copy_from_slice(signature.encode().as_slice());
+    o
+}
+
+/// Relit une signature reçue ; `None` si la longueur ou l'encodage ne conviennent pas. Une
+/// signature relue n'est pas encore vérifiée : c'est le rôle de [`verifier`].
+pub fn signature_depuis_octets(octets: &[u8]) -> Option<SignatureAncrage> {
+    SignatureAncrage::try_from(octets).ok()
+}
 
 /// Les paramètres du vol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

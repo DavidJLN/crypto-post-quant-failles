@@ -14,7 +14,8 @@
 //! réception : près d'un changement d'intervalle, le récepteur hésiterait. L'indice de la clé
 //! révélée, lui, se déduit (i - d) : inutile de le transmettre.
 //!
-//! Le découpage en pages F3411 viendra à l'étape 2.3, avec le firmware de DroneSim.
+//! Le découpage en pages F3411 est fait par le crate `rid-auth` (étape 2.3c.2) : charge
+//! `01 | bloc`, 32 octets, 2 pages d'authentification de type privé 0xA.
 
 use crate::chaine::{Cle, TAILLE_CLE};
 use crate::etiquette::{Etiquette, TAILLE_ETIQUETTE};

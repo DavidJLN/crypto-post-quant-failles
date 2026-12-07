@@ -1,0 +1,22 @@
+# Phase 2, étape 2.3c.2 : TESLA dans les trames Remote ID.
+#
+# Le lien entre `tesla-rid` (le protocole) et `rid-trames` (le format F3411) :
+# - côté drone, fabriquer les trames : Basic ID + Location + une charge d'authentification, qui
+#   est soit un bloc TESLA (étiquette + clé révélée), soit un fragment de l'ancrage ML-DSA ;
+# - côté sol, le `Detecteur` : recolle et vérifie l'ancrage, puis authentifie les positions.
+#
+# `no_std` et sans allocation, comme les deux crates qu'il relie.
+
+[package]
+name = "rid-auth"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tesla-rid = { path = "../tesla-rid" }
+rid-trames = { path = "../rid-trames" }
+
+[dev-dependencies]
+# Pour fabriquer la paire de clés du drone dans les tests (même version que tesla-rid).
+ml-dsa = { version = "=0.1.0-rc.3", default-features = false }

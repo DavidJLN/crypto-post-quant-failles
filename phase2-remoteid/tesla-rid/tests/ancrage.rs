@@ -4,7 +4,10 @@
 //! impossible, par construction, de démarrer la vérification TESLA sur un ancrage non signé.
 
 use ml_dsa::{KeyGen, MlDsa44};
-use tesla_rid::ancrage::{ErreurAncrage, Parametres, TAILLE_PARAMETRES, signer, verifier};
+use tesla_rid::ancrage::{
+    ErreurAncrage, Parametres, TAILLE_PARAMETRES, TAILLE_SIGNATURE, signature_depuis_octets,
+    signature_en_octets, signer, verifier,
+};
 
 fn parametres() -> Parametres {
     Parametres {
@@ -89,6 +92,22 @@ fn parametres_absurdes_refuses_meme_signes() {
             Some(ErreurAncrage::ParametresInvalides)
         );
     }
+}
+
+#[test]
+fn signature_en_octets_aller_retour() {
+    // Pour voyager dans les trames, la signature doit devenir des octets, et inversement.
+    let paire = MlDsa44::from_seed(&[1u8; 32].into());
+    let p = parametres();
+    let sig = signer(&p, paire.signing_key());
+    let octets = signature_en_octets(&sig);
+    assert_eq!(TAILLE_SIGNATURE, 2420);
+    assert_eq!(octets.len(), TAILLE_SIGNATURE);
+    let relue = signature_depuis_octets(&octets).expect("signature relue");
+    assert!(verifier(&p.encoder(), &relue, paire.verifying_key()).is_ok());
+    // Mauvaise longueur : refusée sans paniquer.
+    assert!(signature_depuis_octets(&octets[..2419]).is_none());
+    assert!(signature_depuis_octets(&[]).is_none());
 }
 
 #[test]

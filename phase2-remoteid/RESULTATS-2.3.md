@@ -191,7 +191,7 @@ d'authentification, pour mesurer le vrai délai d'amorçage et exposer l'ancrage
 | Partie | Contenu | Statut |
 |---|---|---|
 | c.1 | Crate `rid-trames` : messages F3411, paquet, beacon Wi-Fi ; vérifié contre la référence C | ✅ |
-| c.2 | Transport de l'ancrage et des blocs TESLA dans les pages d'authentification ; lier l'identifiant | à faire |
+| c.2 | Transport de l'ancrage et des blocs TESLA dans les pages d'authentification ; lier l'identifiant | ✅ |
 | c.3 | Binaires émetteur (4 modes) et détecteur, sur deux radios `mac80211_hwsim` | à faire |
 | c.4 | Campagnes de mesure : rejets par attaque, délai d'amorçage, octets ajoutés | à faire |
 
@@ -230,17 +230,89 @@ d'authentification (pas de numéro de charge). Si deux charges s'entremêlent, p
 qu'un attaquant injecte des pages, le réassembleur peut rendre un mélange des deux. C'est à la
 couche du dessus de le détecter : étiquette TESLA ou signature de l'ancrage (c.2).
 
+### 2.3c.2 TESLA dans les trames : `rid-auth`
+
+Un nouveau crate `no_std` relie `tesla-rid` (le protocole) et `rid-trames` (le format). Dans
+`tesla-rid`, un seul ajout : la signature en octets et inversement (`signature_en_octets`,
+`signature_depuis_octets`, `TAILLE_SIGNATURE` = 2 420), avec son test.
+
+**Une contrainte de la référence fixe la forme** : son décodeur range les pages
+d'authentification d'un paquet par numéro de page. Un paquet ne peut donc porter qu'**une seule
+charge**, de 255 octets au plus. Chaque trame porte ainsi Basic ID + Location + une charge de type
+privé `0xA`, dont le premier octet dit ce qu'elle contient :
+
+| Charge | Contenu | Taille | Pages | Messages du paquet |
+|---|---|---|---|---|
+| bloc TESLA | `01` + bloc (intervalle, étiquette 10 o, clé révélée 16 o) | 32 o | 2 | 4 (103 o) |
+| fragment d'ancrage | `02`, n° (0 à 16), nombre (17), ≤ 152 o d'ancrage | ≤ 155 o | ≤ 7 | ≤ 9 (≤ 228 o) |
+
+L'ancrage diffusé fait **2 477 octets** : paramètres 57 + signature ML-DSA-44 2 420 (clé publique
+pré-installée, comme décidé en 2.1). Cela fait **17 fragments**. 152 octets par fragment est le
+plus que permet un paquet de 9 messages une fois le Basic ID et la Location placés.
+
+**Ce que l'étiquette couvre : les 50 octets exacts du Basic ID et de la Location de la trame
+bloc.** Deux conséquences :
+- la position est authentifiée, et pas seulement « un message » ;
+- **l'identifiant est lié à l'ancrage** : le détecteur vérifie que le Basic ID annonce
+  l'identifiant des paramètres signés (`AutreIdentifiant` sinon), et l'étiquette empêche de le
+  changer. C'était le point ouvert « lier l'identifiant » de 2.2.
+
+Les trames « fragment » portent aussi un Basic ID et une Location (F3411 les exige), mais **non
+authentifiés**. Seules les positions des trames bloc le sont, une fois par intervalle (1 s), ce
+qui suffit pour la cadence de position exigée par F3411.
+
+**Le détecteur** (`Detecteur<CAPACITE>`) fonctionne en deux phases :
+1. **amorçage** : il recolle les fragments (dans n'importe quel ordre, doublons compris), puis
+   vérifie la signature avec la clé publique pré-installée. En cas d'échec, il jette tout et
+   recommence au cycle suivant. Les blocs reçus pendant ce temps sont signalés
+   `BlocAvantAncrage` : sans K_0 ni les paramètres, rien ne permet de les vérifier ;
+2. **vérification** : chaque trame bloc passe au récepteur TESLA de `tesla-rid`.
+
+Signaux : `AncrageComplet`, `AncrageRefuse`, `BlocAvantAncrage`, `NonAuthentifie` (trame sans
+charge de notre type), `AutreIdentifiant`, `Authentifie` (avec Basic ID et Location décodés),
+`Rejete` (raisons de `tesla-rid`), `AlarmeHorloge`, `Malforme`.
+
+**Limite connue (déni de service sur l'amorçage)** : rien n'authentifie un fragment avant que
+l'ancrage soit complet. Un attaquant qui injecte sans cesse un faux fragment n° k empêche
+l'ancrage de passer. C'est l'équivalent d'un brouillage, contre lequel le protocole ne peut rien.
+Une parade possible, non faite : garder plusieurs candidats par fragment et essayer les
+combinaisons.
+
+**Tests** (`tests/flux.rs`, 11, écrits d'abord). Calendrier simulé : par intervalle d'une seconde,
+une trame bloc à +100 ms puis 3 trames fragment à +300, +500 et +700 ms ; d = 2.
+
+| Test | Ce qu'il vérifie |
+|---|---|
+| `ancrage_en_17_fragments_qui_tiennent_dans_un_paquet`, `trame_bloc_quatre_messages` | tailles ; fragment n° 17 et intervalle 0 refusés |
+| `vol_complet_authentifie_apres_l_amorcage` | ancrage complet au 17ᵉ fragment (intervalle 6, +500 ms) ; blocs 1 à 6 `BlocAvantAncrage` ; puis **intervalles 7 à 18 tous authentifiés, avec la bonne position, chacun au moment où sa clé est révélée** (bloc de i + 2) ; aucun rejet |
+| `fragments_dans_le_desordre_et_repetes` | ordre inverse et doublon : un seul `AncrageComplet` |
+| `fragment_corrompu_ancrage_refuse_puis_cycle_suivant_accepte` | un bit de la signature retourné → `AncrageRefuse(SignatureInvalide)`, puis le cycle suivant passe |
+| `ancrage_signe_par_une_autre_cle_refuse` | usurpateur avec même identifiant et sa propre clé : refusé, rien d'authentifié |
+| `position_modifiee_etiquette_invalide` | latitude modifiée dans la trame bloc 9 → `EtiquetteInvalide` pour 9 ; 8 et 10 authentifiés |
+| `usurpateur_sans_authentification_signale_non_authentifie` | même identifiant, autre position, sans charge → `NonAuthentifie` |
+| `bloc_avec_un_autre_identifiant_signale` | trame bloc recopiée avec un autre identifiant → `AutreIdentifiant` ; l'originale passe |
+| `rejeu_tardif_trop_tard` | trame bloc 8 rejouée pendant l'intervalle 12 → `TropTard` ; l'originale authentifiée une seule fois |
+| `paquets_malformes_signales_sans_panique` | paquet tronqué, vide, sous-type inconnu, fragment au nombre total faux → `Malforme` |
+
+Les 11 tests ont passé du premier coup. Pour vérifier qu'ils ne passaient pas trop facilement,
+une **mutation** a été faite : l'étiquette ne couvrait plus la Location. Résultat : 4 tests
+échouent, dont `position_modifiee_etiquette_invalide`. La mutation a ensuite été annulée.
+
+**Temps d'amorçage, à ce calendrier** : 17 fragments à 3 par seconde, puis d = 2 intervalles.
+La première position est donc authentifiée environ **8 s** après le début de la réception. Ce
+chiffre dépend du nombre de trames par seconde qu'on s'autorise : à mesurer en c.4.
+
 ## Vérifications
 
+- `rid-auth` : 11 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
+  `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 - `rid-trames` : 24 tests (oracle 7, format 17), clippy sans avertissement, `cargo fmt`.
   Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
-- `tesla-rid` : 53 tests (chaîne 13, étiquettes 7, format 5, ancrage 7, protocole 21), clippy
+- `tesla-rid` : 54 tests (chaîne 13, étiquettes 7, format 5, ancrage 8, protocole 21), clippy
   sans avertissement, `cargo fmt`. Compile sans std pour `riscv32imac-unknown-none-elf` et
   `thumbv7em-none-eabihf`.
 - `simulateur` : 13 tests (aléa 5, scénarios 8), clippy sans avertissement.
 
 ## Reste à faire
 
-- **2.3c.2 à c.4** : transport de l'ancrage et des blocs, émetteur et détecteur, mesures.
-- **Lier l'identifiant** : vérifier que les messages authentifiés annoncent bien l'identifiant de
-  l'ancrage (au décodage des messages F3411, en 2.3c).
+- **2.3c.3 et c.4** : émetteur et détecteur sur radios virtuelles, mesures.

@@ -1,0 +1,370 @@
+//! Un vol complet en trames F3411, du drone au détecteur, et les attaques qu'on sait déjà nommer.
+//!
+//! Calendrier des tests (intervalles d'une seconde, d = 2) : dans chaque intervalle i, une trame
+//! « bloc » à +100 ms (Basic ID, Location, bloc TESLA de l'intervalle i), puis trois trames
+//! « fragment » à +300, +500 et +700 ms (Basic ID, Location, un fragment de l'ancrage, à tour de
+//! rôle). L'ancrage (17 fragments) est donc complet pendant l'intervalle 6.
+
+use ml_dsa::{KeyGen, MlDsa44};
+use rid_auth::detecteur::{Detecteur, Signal};
+use rid_auth::emission::{ancrage_en_octets, trame_bloc, trame_fragment};
+use rid_auth::{NOMBRE_FRAGMENTS, TAILLE_ANCRAGE, TAILLE_FRAGMENT};
+use rid_trames::message::{BasicId, Position};
+use rid_trames::pack::{MESSAGES_MAX, TAILLE_MAX_PACK, encoder_pack};
+use tesla_rid::ancrage::{CleDeVerification, ErreurAncrage, signer};
+use tesla_rid::emetteur::Emetteur;
+use tesla_rid::recepteur::Raison;
+
+const ID: [u8; 20] = *b"C5-LAB-TEST-0001\0\0\0\0";
+const T0: u64 = 1_000_000;
+const DUREE: u64 = 1000;
+const N: u32 = 60;
+const D: u32 = 2;
+/// Capacité d'attente du récepteur TESLA.
+const CAP: usize = 8;
+
+fn basic_id() -> BasicId {
+    BasicId {
+        type_aeronef: 2,
+        type_id: 1,
+        identifiant: ID,
+    }
+}
+
+/// Position du drone pendant l'intervalle i : la latitude avance d'un cran par intervalle.
+fn position(i: u32) -> Position {
+    Position {
+        statut: 2,
+        latitude: 488_566_000 + i as i32 * 100,
+        longitude: 23_522_000,
+        altitude_geo: 2300, // 150 m
+        horodatage: (i * 10) as u16,
+        ..Position::default()
+    }
+}
+
+/// Le drone : son émetteur TESLA, sa clé publique, son ancrage signé en octets.
+struct Drone {
+    emetteur: Emetteur,
+    cle_publique: CleDeVerification,
+    ancrage: [u8; TAILLE_ANCRAGE],
+}
+
+fn drone(graine_cle: u8) -> Drone {
+    let emetteur = Emetteur::nouveau([9; 16], ID, T0, DUREE as u32, N, D);
+    let paire = MlDsa44::from_seed(&[graine_cle; 32].into());
+    let signature = signer(emetteur.parametres(), paire.signing_key());
+    Drone {
+        ancrage: ancrage_en_octets(emetteur.parametres(), &signature),
+        cle_publique: paire.verifying_key().clone(),
+        emetteur,
+    }
+}
+
+/// Encode les messages d'une trame en paquet.
+fn paquet(messages: &[[u8; 25]]) -> Vec<u8> {
+    let mut sortie = [0u8; TAILLE_MAX_PACK];
+    let n = encoder_pack(messages, &mut sortie).expect("paquet");
+    sortie[..n].to_vec()
+}
+
+/// Les trames du vol, intervalles 1 à `dernier`, avec leur heure d'émission.
+fn vol(d: &Drone, dernier: u32) -> Vec<(u64, Vec<u8>)> {
+    let mut trames = Vec::new();
+    let mut fragment = 0;
+    for i in 1..=dernier {
+        let debut = T0 + u64::from(i) * DUREE;
+        let p = position(i);
+        let bloc = trame_bloc(&basic_id(), &p, &d.emetteur, i, 0).expect("bloc");
+        trames.push((debut + 100, paquet(bloc.messages())));
+        for decalage in [300, 500, 700] {
+            let f = trame_fragment(&basic_id(), &p, &d.ancrage, fragment, 0).expect("fragment");
+            trames.push((debut + decalage, paquet(f.messages())));
+            fragment = (fragment + 1) % NOMBRE_FRAGMENTS;
+        }
+    }
+    trames
+}
+
+/// Ce que le détecteur a signalé, simplifié pour les comparaisons.
+#[derive(Debug, Clone, PartialEq)]
+enum Vu {
+    AncrageComplet(u64),
+    AncrageRefuse(ErreurAncrage),
+    BlocAvantAncrage(u32),
+    NonAuthentifie,
+    AutreIdentifiant,
+    Authentifie {
+        intervalle: u32,
+        latitude: i32,
+        a: u64,
+    },
+    Rejete(u32, Raison),
+    Alarme,
+    Malforme,
+}
+
+fn recevoir(det: &mut Detecteur<CAP>, trames: &[(u64, Vec<u8>)]) -> Vec<Vu> {
+    let mut vus = Vec::new();
+    for (t, p) in trames {
+        det.traiter(*t, p, &mut |s| {
+            vus.push(match s {
+                Signal::AncrageComplet => Vu::AncrageComplet(*t),
+                Signal::AncrageRefuse(e) => Vu::AncrageRefuse(e),
+                Signal::BlocAvantAncrage { intervalle } => Vu::BlocAvantAncrage(intervalle),
+                Signal::NonAuthentifie { .. } => Vu::NonAuthentifie,
+                Signal::AutreIdentifiant { .. } => Vu::AutreIdentifiant,
+                Signal::Authentifie {
+                    intervalle,
+                    basic_id: b,
+                    position: p,
+                } => {
+                    assert_eq!(b, basic_id());
+                    Vu::Authentifie {
+                        intervalle,
+                        latitude: p.latitude,
+                        a: *t,
+                    }
+                }
+                Signal::Rejete { intervalle, raison } => Vu::Rejete(intervalle, raison),
+                Signal::AlarmeHorloge { .. } => Vu::Alarme,
+                Signal::Malforme => Vu::Malforme,
+            })
+        });
+    }
+    vus
+}
+
+fn authentifies(vus: &[Vu]) -> Vec<u32> {
+    vus.iter()
+        .filter_map(|v| match v {
+            Vu::Authentifie { intervalle, .. } => Some(*intervalle),
+            _ => None,
+        })
+        .collect()
+}
+
+// --- Format ---
+
+#[test]
+fn ancrage_en_17_fragments_qui_tiennent_dans_un_paquet() {
+    assert_eq!(TAILLE_ANCRAGE, 57 + 2420);
+    assert_eq!(TAILLE_FRAGMENT, 152);
+    assert_eq!(NOMBRE_FRAGMENTS, TAILLE_ANCRAGE.div_ceil(TAILLE_FRAGMENT));
+    assert_eq!(NOMBRE_FRAGMENTS, 17);
+    let d = drone(1);
+    for n in 0..NOMBRE_FRAGMENTS {
+        let f = trame_fragment(&basic_id(), &position(1), &d.ancrage, n, 0).unwrap();
+        assert!(f.messages().len() <= MESSAGES_MAX, "fragment {n}");
+    }
+    assert!(trame_fragment(&basic_id(), &position(1), &d.ancrage, NOMBRE_FRAGMENTS, 0).is_none());
+}
+
+#[test]
+fn trame_bloc_quatre_messages() {
+    // Basic ID + Location + 2 pages (1 + 31 octets) : 4 messages, soit 103 octets de paquet.
+    let d = drone(1);
+    let t = trame_bloc(&basic_id(), &position(5), &d.emetteur, 5, 0).unwrap();
+    assert_eq!(t.messages().len(), 4);
+    assert_eq!(paquet(t.messages()).len(), 103);
+    // Intervalle hors de la chaîne : pas de bloc.
+    assert!(trame_bloc(&basic_id(), &position(5), &d.emetteur, 0, 0).is_none());
+}
+
+// --- Le vol normal ---
+
+#[test]
+fn vol_complet_authentifie_apres_l_amorcage() {
+    let d = drone(1);
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &vol(&d, 20));
+
+    // L'ancrage est complet au 17e fragment : 6e intervalle, 2e trame fragment (+500 ms).
+    let complet: Vec<_> = vus
+        .iter()
+        .filter(|v| matches!(v, Vu::AncrageComplet(_)))
+        .collect();
+    assert_eq!(complet, [&Vu::AncrageComplet(T0 + 6 * DUREE + 500)]);
+    assert!(det.ancrage_recu());
+
+    // Les blocs des intervalles 1 à 6 sont arrivés avant l'ancrage : inutilisables.
+    let avant: Vec<_> = vus
+        .iter()
+        .filter_map(|v| match v {
+            Vu::BlocAvantAncrage(i) => Some(*i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(avant, (1..=6).collect::<Vec<_>>());
+
+    // Puis tout est authentifié, de 7 à 18 (19 et 20 attendent leur clé, révélée en 21 et 22).
+    assert_eq!(authentifies(&vus), (7..=18).collect::<Vec<_>>());
+    // Avec la bonne position, et pas avant la révélation de la clé (bloc de i + 2).
+    for v in &vus {
+        if let Vu::Authentifie {
+            intervalle,
+            latitude,
+            a,
+        } = v
+        {
+            assert_eq!(*latitude, position(*intervalle).latitude);
+            assert_eq!(*a, T0 + u64::from(intervalle + D) * DUREE + 100);
+        }
+    }
+    // Aucun rejet, aucune trame malformée.
+    assert!(
+        !vus.iter()
+            .any(|v| matches!(v, Vu::Rejete(..) | Vu::Malforme | Vu::AncrageRefuse(_)))
+    );
+}
+
+#[test]
+fn fragments_dans_le_desordre_et_repetes() {
+    let d = drone(1);
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let mut ordre: Vec<usize> = (0..NOMBRE_FRAGMENTS).rev().collect();
+    ordre.insert(5, 3); // un doublon
+    let mut vus = Vec::new();
+    for (k, n) in ordre.into_iter().enumerate() {
+        let f = trame_fragment(&basic_id(), &position(1), &d.ancrage, n, 0).unwrap();
+        vus.extend(recevoir(
+            &mut det,
+            &[(T0 + 1000 + k as u64, paquet(f.messages()))],
+        ));
+    }
+    assert_eq!(
+        vus.iter()
+            .filter(|v| matches!(v, Vu::AncrageComplet(_)))
+            .count(),
+        1
+    );
+    assert!(det.ancrage_recu());
+}
+
+// --- Attaques et erreurs ---
+
+#[test]
+fn fragment_corrompu_ancrage_refuse_puis_cycle_suivant_accepte() {
+    let d = drone(1);
+    let mut trames = vol(&d, 12);
+    // Un octet de la signature retourné dans la 1re trame portant le fragment 8 (1er cycle) :
+    // 3e intervalle, 3e trame fragment. Octet 3 + 9×25 - 1 : fin des données du dernier message.
+    let k = trames
+        .iter()
+        .position(|(t, _)| *t == T0 + 3 * DUREE + 700)
+        .unwrap();
+    let dernier = trames[k].1.len() - 1;
+    trames[k].1[dernier - 3] ^= 0x01;
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert!(vus.contains(&Vu::AncrageRefuse(ErreurAncrage::SignatureInvalide)));
+    // Le 2e cycle (fragments propres) complète l'ancrage : 12e intervalle au plus tard.
+    assert!(vus.iter().any(|v| matches!(v, Vu::AncrageComplet(_))));
+}
+
+#[test]
+fn ancrage_signe_par_une_autre_cle_refuse() {
+    let vrai = drone(1);
+    let usurpateur = drone(2); // même chaîne, même identifiant, autre clé de signature
+    let mut det = Detecteur::<CAP>::nouveau(vrai.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &vol(&usurpateur, 10));
+    assert!(vus.contains(&Vu::AncrageRefuse(ErreurAncrage::SignatureInvalide)));
+    assert!(!det.ancrage_recu());
+    assert!(authentifies(&vus).is_empty());
+}
+
+#[test]
+fn position_modifiee_etiquette_invalide() {
+    let d = drone(1);
+    let mut trames = vol(&d, 12);
+    // Dans la trame bloc de l'intervalle 9, on déplace le drone (1er octet de la latitude :
+    // en-tête du paquet 3 + Basic ID 25 + 5).
+    let k = trames
+        .iter()
+        .position(|(t, _)| *t == T0 + 9 * DUREE + 100)
+        .unwrap();
+    trames[k].1[3 + 25 + 5] ^= 0x40;
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert!(vus.contains(&Vu::Rejete(9, Raison::EtiquetteInvalide)));
+    assert!(!authentifies(&vus).contains(&9));
+    assert!(authentifies(&vus).contains(&8) && authentifies(&vus).contains(&10));
+}
+
+#[test]
+fn usurpateur_sans_authentification_signale_non_authentifie() {
+    let d = drone(1);
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let mut trames = vol(&d, 8);
+    // Un usurpateur émet le même identifiant avec une autre position, sans authentification.
+    let mut faux = position(7);
+    faux.latitude += 1_000_000;
+    trames.push((
+        T0 + 7 * DUREE + 900,
+        paquet(&[basic_id().encoder(), faux.encoder()]),
+    ));
+    let vus = recevoir(&mut det, &trames);
+    assert_eq!(vus.iter().filter(|v| **v == Vu::NonAuthentifie).count(), 1);
+}
+
+#[test]
+fn bloc_avec_un_autre_identifiant_signale() {
+    let d = drone(1);
+    let mut trames = vol(&d, 10);
+    // Un attaquant recopie la trame bloc de l'intervalle 8 en changeant l'identifiant.
+    let k = trames
+        .iter()
+        .position(|(t, _)| *t == T0 + 8 * DUREE + 100)
+        .unwrap();
+    let mut copie = trames[k].1.clone();
+    copie[3 + 2] ^= 0x01; // 1er octet de l'identifiant
+    trames.insert(k + 1, (T0 + 8 * DUREE + 150, copie));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert!(vus.contains(&Vu::AutreIdentifiant));
+    assert!(authentifies(&vus).contains(&8));
+}
+
+#[test]
+fn rejeu_tardif_trop_tard() {
+    let d = drone(1);
+    let mut trames = vol(&d, 14);
+    // La trame bloc de l'intervalle 8, rejouée pendant l'intervalle 12 (sa clé K_8 est publique
+    // depuis l'intervalle 10) : quelqu'un a pu la fabriquer, elle est jetée.
+    let k = trames
+        .iter()
+        .position(|(t, _)| *t == T0 + 8 * DUREE + 100)
+        .unwrap();
+    let rejouee = trames[k].1.clone();
+    let k12 = trames
+        .iter()
+        .position(|(t, _)| *t == T0 + 12 * DUREE + 100)
+        .unwrap();
+    trames.insert(k12, (T0 + 12 * DUREE + 50, rejouee));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert!(vus.contains(&Vu::Rejete(8, Raison::TropTard)));
+    // L'original, lui, a bien été authentifié (une seule fois).
+    assert_eq!(authentifies(&vus).iter().filter(|&&i| i == 8).count(), 1);
+}
+
+#[test]
+fn paquets_malformes_signales_sans_panique() {
+    let d = drone(1);
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let mut vus = recevoir(&mut det, &[(T0, vec![0xF2, 25, 9]), (T0, vec![])]);
+    // Une charge de type 0xA mais de sous-type inconnu (7).
+    let pages = rid_trames::auth::paginer(rid_auth::TYPE_AUTH, 0, &[7, 1, 2, 3]).unwrap();
+    let mut m = vec![basic_id().encoder(), position(1).encoder()];
+    m.extend(pages.iter().copied());
+    vus.extend(recevoir(&mut det, &[(T0, paquet(&m))]));
+    // Un fragment qui annonce un nombre total faux.
+    let pages = rid_trames::auth::paginer(rid_auth::TYPE_AUTH, 0, &[2, 0, 99, 1, 2, 3]).unwrap();
+    let mut m = vec![basic_id().encoder(), position(1).encoder()];
+    m.extend(pages.iter().copied());
+    vus.extend(recevoir(&mut det, &[(T0, paquet(&m))]));
+    assert_eq!(
+        vus,
+        [Vu::Malforme, Vu::Malforme, Vu::Malforme, Vu::Malforme]
+    );
+}

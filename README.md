@@ -206,10 +206,12 @@ rust-crypto/
     ├── RESULTATS-2.2.md      étape 2.2 : la bibliothèque, le simulateur, leurs résultats
     ├── RESULTATS-2.3.md      étape 2.3 : alarme d'horloge, points de reprise, banc virtuel
     ├── tesla-rid/            étape 2.2 : bibliothèque Rust no_std (chaîne, étiquettes, format,
-    │   │                     ancrage ML-DSA, émetteur, récepteur) + 53 tests
+    │   │                     ancrage ML-DSA, émetteur, récepteur) + 54 tests
     │   └── checkct/          étape 2.3b : driver cargo-checkct (7 points d'entrée, temps constant)
     ├── rid-trames/           étape 2.3c : trames F3411 + beacon Wi-Fi (no_std), 24 tests
     │   └── oracle/           tests seulement : opendroneid-core-c (C) compilée et appelée par FFI
+    ├── rid-auth/             étape 2.3c.2 : TESLA dans les trames (blocs, ancrage en 17 fragments,
+    │                         détecteur), 11 tests
     └── simulateur/           étape 2.2 : vols simulés (pertes, horloge, attaquants), `--demo`
 ```
 
