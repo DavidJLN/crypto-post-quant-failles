@@ -5,7 +5,7 @@
 | Partie | Contenu | Statut |
 |---|---|---|
 | 2.3a | Deux améliorations de `tesla-rid` tirées du simulateur : alarme d'horloge, points de reprise | ✅ |
-| 2.3b | Temps constant de la comparaison des étiquettes sur la cible (cargo-checkct, ARM) | à faire |
+| 2.3b | Temps constant de l'émetteur et du récepteur sur la cible (cargo-checkct : ARM, RISC-V, x86) | ✅ |
 | 2.3c | Banc virtuel : trames Wi-Fi réelles sur radios simulées (`mac80211_hwsim`) | à faire |
 
 Comme toujours, les tests ont été écrits d'abord : ils ont échoué à la compilation (méthodes
@@ -86,6 +86,102 @@ un scénario 4 bis montre la limite :
 - Le brouillage reste détectable autrement (perte totale des trames directes), mais ce n'est pas
   du ressort du protocole.
 
+## 2.3b Temps constant, prouvé par binsec (cargo-checkct)
+
+Réalisé le 7 décembre 2026, avec le même outillage que l'étape 6 de la phase 1
+(`phase2-checkct/`) : cargo-checkct 0.1.0, binsec 0.11.3, nightly-2026-10-06.
+
+### Ce qui est secret, et donc ce qu'on vérifie
+
+Le plan initial disait « la comparaison des étiquettes ». C'était **la mauvaise cible** : quand le
+récepteur vérifie une étiquette, la clé a déjà été révélée, elle est publique. Ce qui est secret
+dans TESLA, c'est **côté émetteur** : la graine K_N et chaque clé K_i tant qu'elle n'a pas été
+révélée (jusqu'à l'intervalle i + d). Si le temps de calcul de l'émetteur dépendait de ces clés,
+quelqu'un qui le mesure pourrait en apprendre assez pour forger des messages **avant** la
+révélation. C'est le cœur de l'analyse. Le récepteur est vérifié quand même, par défense en
+profondeur : un autre usage de la bibliothèque, ou une erreur de protocole, ne doit pas ouvrir de
+fuite.
+
+La signature ML-DSA de l'ancrage est **exclue** volontairement : sa boucle de rejet fait varier
+le temps selon le secret par conception (FIPS 204 l'admet), binsec la signalerait forcément.
+
+### Le driver
+
+`tesla-rid/checkct/` (créé par `cargo checkct init`), `driver/src/driver.rs`, 7 points d'entrée.
+Ce que fournit `PrivateRng` est secret, ce que fournit `PublicRng` est public quelconque. binsec
+prouve, sur tous les chemins, qu'aucun branchement, aucun accès mémoire et aucune division
+(dividende ou diviseur) ne dépend d'un secret.
+
+| Point d'entrée | Ce qu'il exerce | Secret |
+|---|---|---|
+| `temoin_fuite` | lecture d'une table à un indice secret (**doit** fuir) | l'indice |
+| `hachages_f_et_f_prime` | F et F' (HMAC-SHA-256 tronqué) | la clé |
+| `chaine_et_points_de_reprise` | construction de la chaîne (N = 130, pas = 3), puis K_0, K_128, K_130 | la graine |
+| `calcul_etiquette` | étiquette d'un message public, intervalle public | K'_i |
+| `emetteur_bloc` | `Emetteur::nouveau` puis `bloc` pour i = 1, 100, 131 | la graine |
+| `verification_etiquette` | comparaison à une étiquette reçue (défense en profondeur) | K'_i |
+| `controle_de_chaine` | `relie` : la clé reçue se relie-t-elle 5 crans plus bas ? (défense en profondeur) | la clé reçue |
+
+### Une difficulté : l'indice symbolique
+
+Première version : l'indice i des deux points d'entrée « chaîne » et « émetteur » était un public
+**quelconque** (symbolique). Résultat : `unknown` sur les 3 cibles, à 300 s puis encore à 1 800 s.
+Le volume de calcul n'était pas la cause, l'explication est ailleurs. Avec i symbolique, binsec
+doit lire une clé secrète à une adresse symbolique (`points[⌈i/pas⌉]`), puis hacher une formule
+« si k = 0 alors… sinon si k = 1… » sur 45 clés. Il doit aussi explorer un chemin par nombre de
+crans à descendre.
+
+Or la propriété qu'on veut, c'est l'indépendance vis-à-vis du **secret**. Le temps a le droit de
+dépendre de i, qui est public. On a donc fixé i à quelques valeurs **concrètes** qui couvrent
+chaque branche du code : clé sur un point de reprise, clé à descendre d'un cran, clé = graine,
+cas i ≤ d (on répète K_0), cas courant, cas i > N (plus d'étiquette). Chaque point d'entrée
+devient alors un seul chemin d'environ 1,9 million d'instructions, analysé en 4 à 5 s.
+
+**Limite assumée** : la preuve vaut pour ces valeurs de i (et N = 130). Les branches du code qui
+dépendent de i (bornes, i ≤ d, i > N, `min` avec N dans `Chaine::cle`) sont toutes parcourues par
+ces valeurs, mais binsec ne prouve rien pour les autres i. Pour une autre longueur N, les boucles sont les mêmes, seuls leurs nombres de tours (publics)
+changent.
+
+### Résultats
+
+`cargo checkct run --checks control-flow,memory-access,dividend,divisor`, profil release, 12 s au
+total :
+
+| Point d'entrée | thumbv7em (ARM) | riscv32imac | x86_64 |
+|---|---|---|---|
+| `temoin_fuite` | insecure ✔ (0x0206da) | insecure ✔ (0x011740) | insecure ✔ (0x20221d) |
+| `hachages_f_et_f_prime` | secure | secure | secure |
+| `chaine_et_points_de_reprise` | secure | secure | secure |
+| `calcul_etiquette` | secure | secure | secure |
+| `emetteur_bloc` | secure | secure | secure |
+| `verification_etiquette` | secure | secure | secure |
+| `controle_de_chaine` | secure | secure | secure |
+
+**Ce qu'on en retient** :
+
+- Le témoin fuit sur les trois cibles : l'outillage détecte bien une fuite, les `secure` ont un
+  sens.
+- **L'émetteur est en temps constant vis-à-vis de ses clés** sur ARM et x86, de la graine jusqu'au
+  bloc diffusé : hachages SHA-256/HMAC (crates `sha2` 0.11, `hmac` 0.13), descente depuis les
+  points de reprise, calcul d'étiquette. Les divisions de `Chaine::nouvelle` (`i % pas`,
+  `i / pas`) ne portent que sur des indices publics : binsec ne les signale pas.
+- Les comparaisons du récepteur (`ct_eq` de `subtle`) le sont aussi.
+- Les verdicts **RISC-V** sont donnés pour mémoire : binsec décode mal `c.lw`/`c.ld` (voir
+  `phase2-checkct/README.md`), ses verdicts sur cette cible ne sont pas fiables, dans un sens
+  comme dans l'autre. La cible visée (ESP32-C5) étant RISC-V, il faudra y revenir quand ce bogue
+  sera corrigé.
+- **Hors analyse** : l'ESP-IDF, la pile radio et la signature ML-DSA. checkct ne couvre pas non
+  plus aarch64, ni les effets de cache ou de micro-architecture au-delà de son modèle (adresses et
+  branchements).
+
+Pour reproduire (dans WSL, depuis `phase2-remoteid/tesla-rid`, pas depuis `checkct/`) :
+
+```bash
+eval $(opam env --switch=checkct)
+unset CARGO_TARGET_DIR
+cargo checkct run --timeout 1800 --jobs 4 --checks control-flow,memory-access,dividend,divisor
+```
+
 ## Vérifications
 
 - `tesla-rid` : 53 tests (chaîne 13, étiquettes 7, format 5, ancrage 7, protocole 21), clippy
@@ -95,7 +191,6 @@ un scénario 4 bis montre la limite :
 
 ## Reste à faire
 
-- **2.3b** : cargo-checkct sur la comparaison des étiquettes, compilée pour ARM.
 - **2.3c** : le banc virtuel `mac80211_hwsim`.
 - **Lier l'identifiant** : vérifier que les messages authentifiés annoncent bien l'identifiant de
   l'ancrage (au décodage des messages F3411, en 2.3c).

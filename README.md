@@ -206,7 +206,8 @@ rust-crypto/
     ├── RESULTATS-2.2.md      étape 2.2 : la bibliothèque, le simulateur, leurs résultats
     ├── RESULTATS-2.3.md      étape 2.3 : alarme d'horloge, points de reprise, banc virtuel
     ├── tesla-rid/            étape 2.2 : bibliothèque Rust no_std (chaîne, étiquettes, format,
-    │                         ancrage ML-DSA, émetteur, récepteur) + 53 tests
+    │   │                     ancrage ML-DSA, émetteur, récepteur) + 53 tests
+    │   └── checkct/          étape 2.3b : driver cargo-checkct (7 points d'entrée, temps constant)
     └── simulateur/           étape 2.2 : vols simulés (pertes, horloge, attaquants), `--demo`
 ```
 
@@ -966,8 +967,8 @@ par une seule signature **ML-DSA** par vol.
 
 > **Statut : étape 2.3 en cours.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
 > bibliothèque `tesla-rid` et simulateur de vol ([`RESULTATS-2.2.md`](phase2-remoteid/RESULTATS-2.2.md)) ;
-> alarme d'horloge et points de reprise ([`RESULTATS-2.3.md`](phase2-remoteid/RESULTATS-2.3.md)).
-> Reste : temps constant sur la cible, banc virtuel.
+> alarme d'horloge, points de reprise et temps constant prouvé par binsec
+> ([`RESULTATS-2.3.md`](phase2-remoteid/RESULTATS-2.3.md)). Reste : banc virtuel.
 
 ### Le problème
 
@@ -1116,7 +1117,7 @@ de vraies trames mais sans aucune onde émise.
 |---|---|:-:|
 | 2.1 | Lire les sources : `opendroneid-core-c` (format F3411), RFC 4082 (TESLA), RFC 9575 (DRIP), documentation OSNMA, arrêté français du 27 décembre 2019. Tailles et cadences confirmées ; textes FAA et UE, et F3411 elle-même, non lus ([résultats](phase2-remoteid/RESULTATS-2.1.md)) | ✅ |
 | 2.2 | Bibliothèque Rust `no_std` `tesla-rid` (47 tests, compile pour RISC-V et ARM Cortex-M) et simulateur de vol (12 tests) : 0 faux message accepté avec une horloge correcte ; horloge en retard de 3 s → attaque réussie mais détectable ([résultats](phase2-remoteid/RESULTATS-2.2.md)) | ✅ |
-| 2.3 | a) alarme d'horloge (une vraie clé « en avance » prouve que l'horloge retarde : 0 faux accepté au lieu de 3 600, sauf si l'attaquant brouille aussi le drone) et points de reprise (démo 242 s → 4,5 s) ✅ ; b) temps constant sur ARM (cargo-checkct) ; c) banc virtuel (`mac80211_hwsim`) : émetteur C (`opendroneid-core-c` + `tesla-rid` par FFI) avec 4 modes, détecteur Rust ([résultats](phase2-remoteid/RESULTATS-2.3.md)) | ⏳ |
+| 2.3 | a) alarme d'horloge (une vraie clé « en avance » prouve que l'horloge retarde : 0 faux accepté au lieu de 3 600, sauf si l'attaquant brouille aussi le drone) et points de reprise (démo 242 s → 4,5 s) ✅ ; b) temps constant (cargo-checkct) : émetteur (graine → bloc) et comparaisons du récepteur `secure` sur ARM et x86, témoin `insecure` ✅ ; c) banc virtuel (`mac80211_hwsim`) : émetteur C (`opendroneid-core-c` + `tesla-rid` par FFI) avec 4 modes, détecteur Rust ([résultats](phase2-remoteid/RESULTATS-2.3.md)) | ⏳ |
 | 2.4 | Mesures sur le banc, comparaison avec DRIP, rédaction ; en option, preuve formelle du protocole (Tamarin) et brouillon de format « Frame » DRIP | ⏳ |
 
 ---
