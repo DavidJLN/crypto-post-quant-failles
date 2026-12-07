@@ -43,18 +43,95 @@ fn a_l_heure(i: u32) -> u64 {
     DEBUT + i as u64 * DUREE + 50
 }
 
-/// Fait recevoir un bloc et retourne ce que le récepteur a signalé.
-fn recevoir(r: &mut Recepteur<8>, maintenant: u64, bloc: &Bloc, msg: &[u8]) -> Vec<Vu> {
+/// Fait recevoir un bloc venu de `origine` et retourne ce que le récepteur a signalé, avec
+/// l'origine que porte chaque événement.
+fn recevoir_de(
+    r: &mut Recepteur<8>,
+    maintenant: u64,
+    bloc: &Bloc,
+    msg: &[u8],
+    origine: u64,
+) -> Vec<(Vu, u64)> {
     let mut vus = Vec::new();
-    r.recevoir(maintenant, bloc, msg, &mut |e| match e {
+    r.recevoir(maintenant, bloc, msg, origine, &mut |e| match e {
         Evenement::Authentifie {
             intervalle,
             message,
-        } => vus.push(Vu::Ok(intervalle, message.to_vec())),
-        Evenement::Rejete { intervalle, raison } => vus.push(Vu::Rejet(intervalle, raison)),
-        Evenement::AlarmeHorloge { intervalle } => vus.push(Vu::Alarme(intervalle)),
+            origine,
+        } => vus.push((Vu::Ok(intervalle, message.to_vec()), origine)),
+        Evenement::Rejete {
+            intervalle,
+            raison,
+            origine,
+        } => vus.push((Vu::Rejet(intervalle, raison), origine)),
+        Evenement::AlarmeHorloge {
+            intervalle,
+            origine,
+        } => vus.push((Vu::Alarme(intervalle), origine)),
     });
     vus
+}
+
+/// Fait recevoir un bloc et retourne ce que le récepteur a signalé (origine ignorée).
+fn recevoir(r: &mut Recepteur<8>, maintenant: u64, bloc: &Bloc, msg: &[u8]) -> Vec<Vu> {
+    recevoir_de(r, maintenant, bloc, msg, 0)
+        .into_iter()
+        .map(|(vu, _)| vu)
+        .collect()
+}
+
+// --- L'origine : à qui attribuer chaque événement ---
+//
+// Un message en attente est authentifié (ou rejeté) quand une AUTRE trame révèle sa clé. Pour
+// savoir d'où venait le message, l'appelant donne une origine opaque à chaque réception, et le
+// récepteur la garde avec le message en attente.
+
+#[test]
+fn origine_du_message_en_attente_rendue_a_son_authentification() {
+    let (e, mut r) = installer(0);
+    let b1 = e.bloc(1, &message(1)).unwrap();
+    assert!(recevoir_de(&mut r, a_l_heure(1), &b1, &message(1), 7).is_empty());
+    let b2 = e.bloc(2, &message(2)).unwrap();
+    recevoir_de(&mut r, a_l_heure(2), &b2, &message(2), 8);
+    // Le bloc 3, venu de l'origine 9, révèle K_1 : le message 1 est authentifié, origine 7.
+    let b3 = e.bloc(3, &message(3)).unwrap();
+    assert_eq!(
+        recevoir_de(&mut r, a_l_heure(3), &b3, &message(3), 9),
+        [(Vu::Ok(1, message(1)), 7)]
+    );
+}
+
+#[test]
+fn origine_d_une_falsification_rendue_a_son_rejet() {
+    let (e, mut r) = installer(0);
+    let b1 = e.bloc(1, &message(1)).unwrap();
+    // Le vrai message 1 (origine 1), puis une copie falsifiée avec la même étiquette (origine 2).
+    recevoir_de(&mut r, a_l_heure(1), &b1, &message(1), 1);
+    recevoir_de(&mut r, a_l_heure(1) + 10, &b1, b"position falsifiee", 2);
+    let b2 = e.bloc(2, &message(2)).unwrap();
+    recevoir_de(&mut r, a_l_heure(2), &b2, &message(2), 1);
+    let b3 = e.bloc(3, &message(3)).unwrap();
+    let vus = recevoir_de(&mut r, a_l_heure(3), &b3, &message(3), 1);
+    assert!(vus.contains(&(Vu::Ok(1, message(1)), 1)));
+    assert!(vus.contains(&(Vu::Rejet(1, Raison::EtiquetteInvalide), 2)));
+}
+
+#[test]
+fn rejets_immediats_portent_l_origine_de_la_trame_recue() {
+    let (e, mut r) = installer(0);
+    // Trop tard : le bloc 5 reçu pendant l'intervalle 7.
+    let b5 = e.bloc(5, &message(5)).unwrap();
+    assert_eq!(
+        recevoir_de(&mut r, a_l_heure(7), &b5, &message(5), 33),
+        [(Vu::Rejet(5, Raison::TropTard), 33)]
+    );
+    // Clé révélée fausse : origine de la trame qui la porte. (Récepteur neuf : le bloc 5
+    // ci-dessus, bien que rejeté, a révélé K_3, et une K_1 ne serait plus examinée.)
+    let (e, mut r) = installer(0);
+    let mut b3 = e.bloc(3, &message(3)).unwrap();
+    b3.cle_revelee[0] ^= 1;
+    let vus = recevoir_de(&mut r, a_l_heure(3), &b3, &message(3), 44);
+    assert!(vus.contains(&(Vu::Rejet(1, Raison::CleInvalide), 44)));
 }
 
 #[test]

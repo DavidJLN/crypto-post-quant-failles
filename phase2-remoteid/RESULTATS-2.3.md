@@ -192,7 +192,7 @@ d'authentification, pour mesurer le vrai délai d'amorçage et exposer l'ancrage
 |---|---|---|
 | c.1 | Crate `rid-trames` : messages F3411, paquet, beacon Wi-Fi ; vérifié contre la référence C | ✅ |
 | c.2 | Transport de l'ancrage et des blocs TESLA dans les pages d'authentification ; lier l'identifiant | ✅ |
-| c.3 | Binaires émetteur (4 modes) et détecteur, sur deux radios `mac80211_hwsim` | à faire |
+| c.3 | Binaires émetteur (4 modes) et détecteur, sur trois radios `mac80211_hwsim` | ✅ |
 | c.4 | Campagnes de mesure : rejets par attaque, délai d'amorçage, octets ajoutés | à faire |
 
 ### 2.3c.1 Les trames : `rid-trames`
@@ -302,17 +302,128 @@ une **mutation** a été faite : l'étiquette ne couvrait plus la Location. Rés
 La première position est donc authentifiée environ **8 s** après le début de la réception. Ce
 chiffre dépend du nombre de trames par seconde qu'on s'autorise : à mesurer en c.4.
 
+### 2.3c.3 Le banc : `banc`, sur radios simulées
+
+**Le montage.** Le module noyau `mac80211_hwsim` crée trois radios Wi-Fi simulées, reliées
+entre elles dans le noyau : aucune onde n'est émise. `banc/preparer.sh` est lancé une fois avec
+`sudo`. Il passe les trois radios en mode moniteur sur le canal 6 et copie les deux programmes
+dans `~/banc-rid/`. Il leur donne la seule capacité `cap_net_raw`, qui permet d'ouvrir des
+sockets bruts : les programmes tournent ensuite sans `sudo`. Il faut relancer le script après
+chaque recompilation, parce qu'une copie neuve perd la capacité.
+
+| Radio | Rôle | Programme |
+|---|---|---|
+| `wlan0` | drone légitime | `emetteur --mode legitime` |
+| `wlan1` | détecteur au sol | `detecteur` |
+| `wlan2` | attaquant | `emetteur --mode usurpateur / rejeu / falsification` |
+
+**Le code** (crate `banc`, avec std ; un seul module `unsafe`, `radio`, qui contient les appels
+système commentés) :
+
+| Module | Rôle |
+|---|---|
+| `radio` | socket `AF_PACKET` lié à une interface ; émission avec l'en-tête radiotap minimal, capture sans lui ; adresse MAC lue dans `/sys` |
+| `calendrier` | par seconde : 1 trame bloc puis n − 1 trames fragment, réparties à intervalles réguliers ; les fragments tournent de 0 à 16 |
+| `trajectoire` | cercle de 100 m de rayon autour de Paris, à 150 m d'altitude et 10 m/s ; conversion en champs F3411 avec l'arrondi de la référence C |
+| `attaque` | `falsifier` (déplace la latitude d'un paquet, recopie tout le reste) ; `Rejoueur` (réémet chaque trame une seule fois après un retard, pour ne pas rejouer en boucle ses propres rejeux) |
+| `cles` | paire ML-DSA-44 dérivée d'une graine (banc seulement) ; la clé publique est écrite dans un fichier, que le détecteur lit : c'est la « pré-installation » |
+| `bilan` | comptes de chaque signal par adresse source ; délais avant l'ancrage et avant la 1re position authentifiée |
+| `options` | lecture de `--nom valeur`, sans dépendance |
+
+Les modes de l'attaquant :
+- **usurpateur** : même identifiant, positions décalées d'environ 1 km, aucune authentification.
+- **rejeu** : réémet les beacons Remote ID entendus, `--retard-ms` plus tard.
+- **falsification** : réémet aussitôt chaque paquet entendu, latitude décalée et étiquette
+  d'origine recopiée.
+
+**Une correction trouvée par le banc : à qui attribuer un signal ?** Au premier essai, les
+rejets dus à l'attaquant apparaissaient sous l'adresse du drone. Un message TESLA est vérifié
+quand une *autre* trame révèle sa clé, et le détecteur rangeait le signal sous l'adresse de
+cette trame-là, celle du drone. Correction en amont, tests d'abord :
+- `tesla_rid::Recepteur::recevoir` prend une **origine** opaque (`u64`), la garde avec chaque
+  message en attente et la rend dans `Authentifie`, `Rejete` et `AlarmeHorloge` (3 tests) ;
+- `rid_auth::Detecteur::traiter` transmet cette origine à son rapport, `FnMut(Signal, u64)`
+  (1 test : falsification attribuée à l'attaquant, original au drone) ;
+- le banc utilise l'adresse MAC (6 octets dans un `u64`) comme origine.
+
+L'adresse MAC n'est pas authentifiée : un attaquant peut prendre celle du drone. Elle ne sert
+ici qu'à ventiler le bilan, parce que sur le banc chaque programme garde l'adresse de sa radio.
+C'est la vérité terrain de l'expérience, pas une information de sécurité.
+
+**Résultats** : 30 s de vol, 4 trames par seconde, ε = 50 ms. Le drone est en `02:00:00:00:00:00`
+et l'attaquant en `02:00:00:00:02:00`. Un essai par ligne, chiffres du bilan du détecteur.
+
+| Essai | Côté drone | Côté attaquant |
+|---|---|---|
+| sans attaque | ancrage 6,5 s, 1re position 9,0 s ; **22 authentifiés**, 6 blocs avant ancrage | — |
+| usurpateur | 22 authentifiés | **120 `non_authentifie`**, aucun authentifié |
+| rejeu, retard 3 s (> d·T = 2 s) | 22 authentifiés | **24 `rejete_trop_tard`**, 3 blocs avant ancrage, aucun authentifié |
+| rejeu, retard 0,5 s (< d·T) | 22 authentifiés | **23 `authentifie`**, 5 blocs avant ancrage |
+| falsification, +10 000 × 1e-7 ° | 22 authentifiés | **22 `rejete_etiquette_invalide`**, aucun authentifié |
+
+Ce que disent ces chiffres :
+- **Le drone n'est jamais gêné** : 22 positions authentifiées dans tous les essais. Ce sont les
+  intervalles 7 à 28. Les 6 premiers tombent avant l'ancrage, et les 2 derniers attendent des
+  clés révélées après la fin de l'écoute.
+- **L'usurpation et la falsification ne passent jamais.** Chaque position falsifiée est rejetée,
+  une pour une.
+- **Le rejeu tardif est rejeté** par la condition de sécurité de TESLA.
+- **Le rejeu rapide est accepté : c'est la limite connue du relais.** Une copie identique
+  réémise moins de d·T après l'original arrive avant que sa clé soit publique : rien ne la
+  distingue de l'original. Elle ne dit d'ailleurs rien de faux, c'est la vraie position du vrai
+  drone, avec 0,5 s de retard. Ce qu'un relais peut fausser, c'est le *lieu* de réception :
+  un détecteur loin du drone le croirait proche. TESLA authentifie l'auteur et le contenu,
+  pas la distance. Il faudrait pour cela une mesure physique, comme la puissance reçue ou le
+  temps de vol.
+- **Amorçage** : entre 5,6 et 6,5 s pour l'ancrage, selon l'instant où l'écoute commence dans
+  le cycle de 17 fragments. La 1re position authentifiée arrive 2,5 s plus tard (d = 2
+  intervalles). C'est cohérent avec les ~8 s prévues en c.2.
+- **Pas de rejet parasite** : aucun `etiquette_invalide`, `trop_tard` ni `malforme` du côté du
+  drone. Le format, les horloges et l'écart ε = 50 ms tiennent sur de vraies trames.
+
+Une limite de mesure : émetteur et détecteur partagent l'horloge de la machine. L'écart
+d'horloge a été étudié au simulateur (2.2, 2.3a), pas ici.
+
+**Tests** (`banc/tests/banc.rs`, 10) :
+- calendrier (2) ;
+- trajectoire (1) ;
+- falsification et rejoueur (2) ;
+- aller-retour de la clé publique, y compris fichier tronqué → erreur (1) ;
+- options (1) ;
+- adresse MAC (1) ;
+- origine et adresse (1) ;
+- bilan (1).
+
+Les tests des utilitaires `options` et `adresse_mac` ont été écrits en même temps que leur code,
+pas avant. La radio elle-même se teste sur le banc.
+
+**Reproduire** (WSL, après `cargo build --release` dans `phase2-remoteid/banc`) :
+
+```
+sudo bash phase2-remoteid/banc/preparer.sh
+cd ~/banc-rid
+./emetteur --mode legitime --interface wlan0 --duree-s 30 --cle-publique cle-publique.bin &
+./detecteur --interface wlan1 --cle-publique cle-publique.bin --duree-s 33 [--verbeux] &
+./emetteur --mode falsification --interface wlan2 --duree-s 30 &     # ou usurpateur, rejeu --retard-ms N
+wait
+```
+
 ## Vérifications
 
-- `rid-auth` : 11 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
+- `banc` : 10 tests, clippy sans avertissement, `cargo fmt` ; essais sur `mac80211_hwsim`
+  ci-dessus.
+- `rid-auth` : 12 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
   `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 - `rid-trames` : 24 tests (oracle 7, format 17), clippy sans avertissement, `cargo fmt`.
   Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
-- `tesla-rid` : 54 tests (chaîne 13, étiquettes 7, format 5, ancrage 8, protocole 21), clippy
+- `tesla-rid` : 57 tests (chaîne 13, étiquettes 7, format 5, ancrage 8, protocole 24), clippy
   sans avertissement, `cargo fmt`. Compile sans std pour `riscv32imac-unknown-none-elf` et
   `thumbv7em-none-eabihf`.
 - `simulateur` : 13 tests (aléa 5, scénarios 8), clippy sans avertissement.
 
 ## Reste à faire
 
-- **2.3c.3 et c.4** : émetteur et détecteur sur radios virtuelles, mesures.
+- **2.3c.4** : campagnes de mesure sur le banc (plusieurs essais par point) :
+  - délai d'amorçage selon le nombre de trames par seconde ;
+  - octets ajoutés par l'authentification ;
+  - comportement sous déni de service par faux fragments.

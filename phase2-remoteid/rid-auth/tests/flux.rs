@@ -105,10 +105,20 @@ enum Vu {
 }
 
 fn recevoir(det: &mut Detecteur<CAP>, trames: &[(u64, Vec<u8>)]) -> Vec<Vu> {
+    let avec_origine: Vec<_> = trames.iter().map(|(t, p)| (*t, p.clone(), 0)).collect();
+    recevoir_de(det, &avec_origine)
+        .into_iter()
+        .map(|(vu, _)| vu)
+        .collect()
+}
+
+/// Comme `recevoir`, mais chaque trame vient d'une origine (par exemple une adresse radio), et
+/// chaque signal est rendu avec l'origine à laquelle le détecteur l'attribue.
+fn recevoir_de(det: &mut Detecteur<CAP>, trames: &[(u64, Vec<u8>, u64)]) -> Vec<(Vu, u64)> {
     let mut vus = Vec::new();
-    for (t, p) in trames {
-        det.traiter(*t, p, &mut |s| {
-            vus.push(match s {
+    for (t, p, origine) in trames {
+        det.traiter(*t, p, *origine, &mut |s, origine_signal| {
+            let vu = match s {
                 Signal::AncrageComplet => Vu::AncrageComplet(*t),
                 Signal::AncrageRefuse(e) => Vu::AncrageRefuse(e),
                 Signal::BlocAvantAncrage { intervalle } => Vu::BlocAvantAncrage(intervalle),
@@ -129,7 +139,8 @@ fn recevoir(det: &mut Detecteur<CAP>, trames: &[(u64, Vec<u8>)]) -> Vec<Vu> {
                 Signal::Rejete { intervalle, raison } => Vu::Rejete(intervalle, raison),
                 Signal::AlarmeHorloge { .. } => Vu::Alarme,
                 Signal::Malforme => Vu::Malforme,
-            })
+            };
+            vus.push((vu, origine_signal));
         });
     }
     vus
@@ -289,6 +300,33 @@ fn position_modifiee_etiquette_invalide() {
     assert!(vus.contains(&Vu::Rejete(9, Raison::EtiquetteInvalide)));
     assert!(!authentifies(&vus).contains(&9));
     assert!(authentifies(&vus).contains(&8) && authentifies(&vus).contains(&10));
+}
+
+#[test]
+fn falsification_attribuee_a_son_origine_pas_a_celle_de_la_cle() {
+    // Le drone (origine 1) émet normalement. Un attaquant (origine 2) émet aussitôt une copie
+    // de la trame bloc 9, drone déplacé. Les deux sont vérifiées quand le DRONE révèle K_9 :
+    // le rejet doit pourtant revenir à l'attaquant, et l'authentification au drone.
+    let d = drone(1);
+    let mut trames: Vec<_> = vol(&d, 12).into_iter().map(|(t, p)| (t, p, 1)).collect();
+    let k = trames
+        .iter()
+        .position(|(t, _, _)| *t == T0 + 9 * DUREE + 100)
+        .unwrap();
+    let mut faux = trames[k].1.clone();
+    faux[3 + 25 + 5] ^= 0x40;
+    trames.insert(k + 1, (T0 + 9 * DUREE + 150, faux, 2));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir_de(&mut det, &trames);
+    assert!(vus.contains(&(Vu::Rejete(9, Raison::EtiquetteInvalide), 2)));
+    let neuf: Vec<_> = vus
+        .iter()
+        .filter(|(v, _)| matches!(v, Vu::Authentifie { intervalle: 9, .. }))
+        .collect();
+    assert_eq!(neuf.len(), 1);
+    assert_eq!(neuf[0].1, 1);
+    // Rien d'autre n'est attribué à l'attaquant.
+    assert_eq!(vus.iter().filter(|(_, o)| *o == 2).count(), 1);
 }
 
 #[test]

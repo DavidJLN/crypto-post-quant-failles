@@ -149,16 +149,31 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
         self.verifie.is_some()
     }
 
-    /// Traite un paquet reçu à l'instant `maintenant_ms` (heure locale).
-    pub fn traiter(&mut self, maintenant_ms: u64, octets: &[u8], rapport: &mut dyn FnMut(Signal)) {
+    /// Traite un paquet reçu à l'instant `maintenant_ms` (heure locale), venu de `origine`
+    /// (valeur opaque choisie par l'appelant, par exemple l'adresse de la radio émettrice).
+    ///
+    /// Chaque signal est rendu avec l'origine à laquelle il se rapporte. C'est en général celle
+    /// du paquet traité. Mais quand un paquet révèle une clé TESLA, les messages en attente
+    /// qu'elle permet de vérifier (`Authentifie`, `Rejete { EtiquetteInvalide }`…) gardent
+    /// l'origine du paquet qui les PORTAIT : une falsification est attribuée à son auteur, pas
+    /// au drone dont la clé a servi à la démasquer.
+    pub fn traiter(
+        &mut self,
+        maintenant_ms: u64,
+        octets: &[u8],
+        origine: u64,
+        rapport: &mut dyn FnMut(Signal, u64),
+    ) {
+        // Les signaux propres à ce paquet portent son origine.
+        let mut ici = |s: Signal| rapport(s, origine);
         let Some(contenu) = trier(octets) else {
-            return rapport(Signal::Malforme);
+            return ici(Signal::Malforme);
         };
         let charge = match contenu.charge {
             Some(c) if c.type_auth == TYPE_AUTH => c,
             // Pas de charge de notre type : rien de garanti.
             _ => {
-                return rapport(Signal::NonAuthentifie {
+                return ici(Signal::NonAuthentifie {
                     basic_id: contenu.basic_id.and_then(|m| BasicId::decoder(m).ok()),
                     position: contenu.position.and_then(|m| Position::decoder(m).ok()),
                 });
@@ -166,17 +181,17 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
         };
         match charge.octets() {
             [SOUS_TYPE_FRAGMENT, n, total, morceau @ ..] => {
-                self.fragment(*n, *total, morceau, rapport)
+                self.fragment(*n, *total, morceau, &mut ici)
             }
             [SOUS_TYPE_BLOC, bloc @ ..] => {
                 let (Some(b), Some(p), Ok(bloc)) =
                     (contenu.basic_id, contenu.position, Bloc::decoder(bloc))
                 else {
-                    return rapport(Signal::Malforme);
+                    return ici(Signal::Malforme);
                 };
-                self.bloc(maintenant_ms, b, p, &bloc, rapport);
+                self.bloc(maintenant_ms, b, p, &bloc, origine, rapport);
             }
-            _ => rapport(Signal::Malforme),
+            _ => ici(Signal::Malforme),
         }
     }
 
@@ -225,37 +240,58 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
         basic_id: &Message,
         position: &Message,
         bloc: &Bloc,
-        rapport: &mut dyn FnMut(Signal),
+        origine: u64,
+        rapport: &mut dyn FnMut(Signal, u64),
     ) {
         let Some((recepteur, identifiant)) = &mut self.verifie else {
-            return rapport(Signal::BlocAvantAncrage {
-                intervalle: bloc.intervalle,
-            });
+            return rapport(
+                Signal::BlocAvantAncrage {
+                    intervalle: bloc.intervalle,
+                },
+                origine,
+            );
         };
         let Ok(b) = BasicId::decoder(basic_id) else {
-            return rapport(Signal::Malforme);
+            return rapport(Signal::Malforme, origine);
         };
         if b.identifiant != *identifiant {
-            return rapport(Signal::AutreIdentifiant { basic_id: b });
+            return rapport(Signal::AutreIdentifiant { basic_id: b }, origine);
         }
         let message = message_authentifie(basic_id, position);
-        recepteur.recevoir(maintenant_ms, bloc, &message, &mut |evenement| {
-            rapport(match evenement {
+        // Ici, l'origine vient de l'événement : c'est le récepteur TESLA qui sait de quel paquet
+        // venait chaque message qu'il vérifie.
+        recepteur.recevoir(
+            maintenant_ms,
+            bloc,
+            &message,
+            origine,
+            &mut |evenement| match evenement {
                 Evenement::Authentifie {
                     intervalle,
                     message,
-                } => match decoder_message(message) {
-                    Some((basic_id, position)) => Signal::Authentifie {
-                        intervalle,
-                        basic_id,
-                        position,
-                    },
-                    None => Signal::Malforme,
-                },
-                Evenement::Rejete { intervalle, raison } => Signal::Rejete { intervalle, raison },
-                Evenement::AlarmeHorloge { intervalle } => Signal::AlarmeHorloge { intervalle },
-            })
-        });
+                    origine,
+                } => {
+                    let signal = match decoder_message(message) {
+                        Some((basic_id, position)) => Signal::Authentifie {
+                            intervalle,
+                            basic_id,
+                            position,
+                        },
+                        None => Signal::Malforme,
+                    };
+                    rapport(signal, origine)
+                }
+                Evenement::Rejete {
+                    intervalle,
+                    raison,
+                    origine,
+                } => rapport(Signal::Rejete { intervalle, raison }, origine),
+                Evenement::AlarmeHorloge {
+                    intervalle,
+                    origine,
+                } => rapport(Signal::AlarmeHorloge { intervalle }, origine),
+            },
+        );
     }
 }
 

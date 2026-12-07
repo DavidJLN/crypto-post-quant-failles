@@ -64,15 +64,29 @@ pub enum Raison {
 }
 
 /// Ce que le récepteur signale.
+///
+/// Chaque événement porte l'**origine** du message ou de la trame concernés : la valeur opaque
+/// donnée à [`Recepteur::recevoir`] (par exemple l'adresse de la radio qui l'a émis). Pour un
+/// message mis en attente, c'est l'origine de la trame qui le PORTAIT, pas celle de la trame qui
+/// révèle sa clé et déclenche sa vérification : sans cela, un rejeu ou une falsification serait
+/// attribué au drone dont la clé révélée a servi.
 #[derive(Debug)]
 pub enum Evenement<'a> {
     /// Ce message vient bien du drone de l'ancrage, et n'a pas été modifié.
-    Authentifie { intervalle: u32, message: &'a [u8] },
+    Authentifie {
+        intervalle: u32,
+        message: &'a [u8],
+        origine: u64,
+    },
     /// Rejet. Pour `CleInvalide`, `intervalle` est l'indice de la clé (i - d).
-    Rejete { intervalle: u32, raison: Raison },
+    Rejete {
+        intervalle: u32,
+        raison: Raison,
+        origine: u64,
+    },
     /// Le bloc `intervalle`, arrivé « en avance », porte une vraie clé de la chaîne : l'horloge
     /// locale retarde plus que la borne annoncée. Signalé une seule fois.
-    AlarmeHorloge { intervalle: u32 },
+    AlarmeHorloge { intervalle: u32, origine: u64 },
 }
 
 /// Un message en attente de sa clé.
@@ -82,6 +96,7 @@ struct EnAttente {
     etiquette: Etiquette,
     longueur: usize,
     octets: [u8; TAILLE_MAX_MESSAGE],
+    origine: u64,
 }
 
 /// Le récepteur, avec `CAPACITE` places pour les messages en attente.
@@ -139,13 +154,15 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         }
     }
 
-    /// Traite un bloc reçu à l'instant `maintenant_ms` avec son `message`, et signale ce qui
-    /// se passe par `rapport` (appelé zéro, une ou plusieurs fois).
+    /// Traite un bloc reçu à l'instant `maintenant_ms` avec son `message`, venu de `origine`
+    /// (valeur opaque, rendue dans les événements : voir [`Evenement`]), et signale ce qui se
+    /// passe par `rapport` (appelé zéro, une ou plusieurs fois).
     pub fn recevoir(
         &mut self,
         maintenant_ms: u64,
         bloc: &Bloc,
         message: &[u8],
+        origine: u64,
         rapport: &mut dyn FnMut(Evenement<'_>),
     ) {
         let i = bloc.intervalle;
@@ -154,6 +171,7 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         let rejet = |raison| Evenement::Rejete {
             intervalle: i,
             raison,
+            origine,
         };
 
         // 0. Alarme levée : on ne fait plus confiance à notre horloge, donc à rien.
@@ -172,7 +190,7 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         let x = self.intervalle_max_emetteur(maintenant_ms);
         if i as u64 > x {
             rapport(rejet(Raison::Prematuree));
-            self.controler_horloge(bloc, rapport);
+            self.controler_horloge(bloc, origine, rapport);
             return;
         }
 
@@ -180,7 +198,7 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         if x >= i as u64 + d {
             rapport(rejet(Raison::TropTard));
         } else if i as u64 <= n {
-            self.mettre_en_attente(i, &bloc.etiquette, message, rapport);
+            self.mettre_en_attente(i, &bloc.etiquette, message, origine, rapport);
         }
         // (Au-delà de N, le bloc ne porte qu'une clé : pas de message à garder.)
 
@@ -195,13 +213,19 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
                 rapport(Evenement::Rejete {
                     intervalle: j,
                     raison: Raison::CleInvalide,
+                    origine,
                 });
             }
         }
     }
 
     /// Bloc en avance : sa clé est-elle une vraie clé de la chaîne ? Si oui, alarme.
-    fn controler_horloge(&mut self, bloc: &Bloc, rapport: &mut dyn FnMut(Evenement<'_>)) {
+    fn controler_horloge(
+        &mut self,
+        bloc: &Bloc,
+        origine: u64,
+        rapport: &mut dyn FnMut(Evenement<'_>),
+    ) {
         let j = bloc.intervalle.saturating_sub(self.parametres.delai);
         let v = self.indice_connu;
         let proche = j > v && j - v <= LIMITE_CLE_EN_AVANCE;
@@ -211,6 +235,7 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         self.alarme = true;
         rapport(Evenement::AlarmeHorloge {
             intervalle: bloc.intervalle,
+            origine,
         });
         // Les messages en attente ont été acceptés avec une horloge fausse : on les jette.
         for place in self.attente.iter_mut() {
@@ -218,6 +243,7 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
                 rapport(Evenement::Rejete {
                     intervalle: e.intervalle,
                     raison: Raison::HorlogeSuspecte,
+                    origine: e.origine,
                 });
             }
         }
@@ -228,12 +254,14 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
         i: u32,
         etiquette: &Etiquette,
         message: &[u8],
+        origine: u64,
         rapport: &mut dyn FnMut(Evenement<'_>),
     ) {
         if message.len() > TAILLE_MAX_MESSAGE {
             rapport(Evenement::Rejete {
                 intervalle: i,
                 raison: Raison::MessageTropLong,
+                origine,
             });
             return;
         }
@@ -246,11 +274,13 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
                     etiquette: *etiquette,
                     longueur: message.len(),
                     octets,
+                    origine,
                 });
             }
             None => rapport(Evenement::Rejete {
                 intervalle: i,
                 raison: Raison::MemoirePleine,
+                origine,
             }),
         }
     }
@@ -270,11 +300,13 @@ impl<const CAPACITE: usize> Recepteur<CAPACITE> {
                 rapport(Evenement::Authentifie {
                     intervalle: e.intervalle,
                     message,
+                    origine: e.origine,
                 });
             } else {
                 rapport(Evenement::Rejete {
                     intervalle: e.intervalle,
                     raison: Raison::EtiquetteInvalide,
+                    origine: e.origine,
                 });
             }
         }

@@ -1,0 +1,102 @@
+//! Le détecteur du banc : capture les beacons Remote ID et vérifie TESLA.
+//!
+//! ```text
+//! detecteur --interface wlan1 --cle-publique ~/banc-rid/cle-publique.bin
+//!           [--duree-s 70] [--ecart-ms 50] [--verbeux]
+//! ```
+//!
+//! À la fin, le bilan : délai avant l'ancrage vérifié et avant la première position
+//! authentifiée, puis les comptes de chaque signal, par adresse source.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use banc::bilan::{Bilan, adresse, adresse_texte, nom, origine};
+use banc::cles::lire_cle_publique;
+use banc::maintenant_ms;
+use banc::options::Options;
+use banc::radio::Radio;
+use rid_auth::detecteur::{Detecteur, Signal};
+use rid_trames::beacon::extraire;
+
+/// Places du récepteur TESLA pour les messages en attente (d = 2, une trame bloc par seconde,
+/// plus ce qu'un attaquant ajoute).
+const CAPACITE: usize = 16;
+
+fn principal() -> Result<(), String> {
+    let o = Options::depuis(std::env::args().skip(1))?;
+    let interface = o.texte("interface", "wlan1");
+    let chemin = PathBuf::from(o.texte("cle-publique", "cle-publique.bin"));
+    let duree_s: u64 = o.nombre("duree-s", 70)?;
+    let verbeux = o.drapeau("verbeux");
+
+    let cle = lire_cle_publique(&chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
+    let mut radio = Radio::ouvrir(&interface, Duration::from_millis(50)).map_err(|e| {
+        format!("{interface} : {e} (mode moniteur ? capacité cap_net_raw ? voir preparer.sh)")
+    })?;
+    let mut detecteur = Detecteur::<CAPACITE>::nouveau(cle, o.nombre("ecart-ms", 50)?);
+    let debut = maintenant_ms();
+    let mut bilan = Bilan::nouveau(debut);
+    let mut trames = 0u64;
+    println!("détecteur : écoute sur {interface} pendant {duree_s} s");
+
+    while maintenant_ms() < debut + duree_s * 1000 {
+        let Some(trame) = radio.recevoir().map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let Some(extrait) = extraire(trame) else {
+            continue; // pas un beacon Remote ID
+        };
+        trames += 1;
+        let t = maintenant_ms();
+        // L'origine (adresse de la radio émettrice) suit chaque message en attente : un signal
+        // est attribué à la trame qui portait le message, pas à celle qui révèle la clé.
+        detecteur.traiter(
+            t,
+            extrait.pack,
+            origine(&extrait.source),
+            &mut |signal: Signal, o| {
+                let source = adresse(o);
+                if verbeux {
+                    let detail = match &signal {
+                        Signal::Authentifie {
+                            intervalle,
+                            position,
+                            ..
+                        } => format!(
+                            " i={intervalle} lat={:.6} lon={:.6}",
+                            position.latitude_deg(),
+                            position.longitude_deg()
+                        ),
+                        Signal::Rejete { intervalle, .. }
+                        | Signal::BlocAvantAncrage { intervalle } => {
+                            format!(" i={intervalle}")
+                        }
+                        _ => String::new(),
+                    };
+                    println!(
+                        "{:>7} ms  {}  {}{detail}",
+                        t - debut,
+                        adresse_texte(&source),
+                        nom(&signal)
+                    );
+                }
+                bilan.noter(t, source, &signal);
+            },
+        );
+    }
+    println!("--- bilan ({trames} beacons Remote ID reçus) ---");
+    print!("{}", bilan.texte());
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match principal() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("detecteur : {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

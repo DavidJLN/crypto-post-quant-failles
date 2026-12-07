@@ -383,10 +383,12 @@ pub fn simuler<const CAPACITE: usize>(cfg: &Config) -> Rapport {
         let locale = (arrivee as i64 + cfg.decalage_horloge_ms).max(0) as u64;
 
         let mut vus = Vec::new();
-        recepteur.recevoir(locale, &t.bloc, &t.message, &mut |e| match e {
+        // (Origine inutilisée ici : le simulateur suit ses messages avec `fantomes`.)
+        recepteur.recevoir(locale, &t.bloc, &t.message, 0, &mut |e| match e {
             Evenement::Authentifie {
                 intervalle,
                 message,
+                ..
             } => vus.push(Vu::Ok(intervalle, message.to_vec())),
             Evenement::Rejete { raison, .. } => vus.push(Vu::Rejet(raison)),
             Evenement::AlarmeHorloge { .. } => vus.push(Vu::Alarme),

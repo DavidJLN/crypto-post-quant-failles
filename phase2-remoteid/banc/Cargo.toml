@@ -1,0 +1,24 @@
+# Phase 2, étape 2.3c.3 : le banc virtuel.
+#
+# Deux programmes qui échangent de VRAIES trames Wi-Fi (beacons Remote ID) entre des radios
+# simulées par le noyau Linux (`mac80211_hwsim`) : aucune onde n'est émise.
+#
+# - `emetteur` : un drone légitime (TESLA + ancrage ML-DSA), ou un attaquant (usurpateur sans
+#   authentification, rejeu différé, falsification de la position) ;
+# - `detecteur` : capture les beacons, les passe au `Detecteur` de rid-auth et fait le bilan.
+#
+# Préparation (une fois par démarrage de WSL, avec sudo) : voir `preparer.sh`.
+
+[package]
+name = "banc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tesla-rid = { path = "../tesla-rid" }
+rid-trames = { path = "../rid-trames" }
+rid-auth = { path = "../rid-auth" }
+ml-dsa = { version = "=0.1.0-rc.3", default-features = false }
+# Socket brut AF_PACKET (Linux) : il n'existe pas d'API sûre dans la bibliothèque standard.
+libc = "0.2"
