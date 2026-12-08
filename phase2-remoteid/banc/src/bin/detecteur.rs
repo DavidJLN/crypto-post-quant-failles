@@ -2,12 +2,15 @@
 //!
 //! ```text
 //! detecteur --interface wlan1 --cle-publique ~/banc-rid/cle-publique.bin
-//!           [--duree-s 70] [--ecart-ms 50] [--verbeux]
+//!           [--duree-s 70] [--ecart-ms 50] [--registre ~/banc-rid/registre.bin] [--verbeux]
 //! detecteur --drip --interface wlan1 [--duree-s 70] [--tolerance-s 1] [--verbeux]
 //! ```
 //!
 //! Avec `--drip` (étape 2.4), seule la clé de l'autorité est connue à l'avance (`banc::drip`) ;
 //! le « délai d'ancrage » du bilan est alors celui du premier Link vérifié.
+//!
+//! Avec `--registre`, l'ancrage est lu dans ce fichier avant l'écoute (distribué hors radio,
+//! option de l'étape 2.4) : le délai d'ancrage du bilan est alors 0, et les fragments ignorés.
 //!
 //! À la fin, le bilan : délai avant l'ancrage vérifié et avant la première position
 //! authentifiée, puis les comptes de chaque signal, par adresse source.
@@ -17,7 +20,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use banc::bilan::{Bilan, adresse, adresse_texte, nom, nom_drip, origine};
-use banc::cles::lire_cle_publique;
+use banc::cles::{lire_ancrage, lire_cle_publique};
 use banc::drip::cle_autorite;
 use banc::options::Options;
 use banc::radio::Radio;
@@ -44,9 +47,21 @@ fn principal() -> Result<(), String> {
         return ecoute_drip(&o, &mut radio, &interface, duree_s, verbeux);
     }
     let cle = lire_cle_publique(&chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
-    let mut detecteur = Detecteur::<CAPACITE>::nouveau(cle, o.nombre("ecart-ms", 50)?);
+    let ecart_ms = o.nombre("ecart-ms", 50)?;
+    let registre = o.texte("registre", "");
     let debut = maintenant_ms();
     let mut bilan = Bilan::nouveau(debut);
+    let mut detecteur = if registre.is_empty() {
+        Detecteur::<CAPACITE>::nouveau(cle, ecart_ms)
+    } else {
+        let ancrage =
+            lire_ancrage(&PathBuf::from(&registre)).map_err(|e| format!("{registre} : {e}"))?;
+        let d = Detecteur::<CAPACITE>::avec_ancrage(cle, ecart_ms, &ancrage)
+            .map_err(|e| format!("{registre} : ancrage refusé ({e:?})"))?;
+        // Dans le bilan, la source 00:00:00:00:00:00 désigne le registre.
+        bilan.noter(debut, [0; 6], &Signal::AncrageComplet);
+        d
+    };
     let mut trames = 0u64;
     println!("détecteur : écoute sur {interface} pendant {duree_s} s");
 

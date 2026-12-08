@@ -302,6 +302,60 @@ fn fragment_corrompu_ignore_puis_cycle_suivant_accepte() {
     assert_eq!(complet, [&Vu::AncrageComplet(T0 + 9 * DUREE + 700)]);
 }
 
+// --- Ancrage reçu hors radio (option de l'étape 2.4 : distribué par un registre) ---
+
+#[test]
+fn ancrage_recu_hors_radio_positions_authentifiees_sans_aucun_fragment() {
+    // Le détecteur reçoit l'ancrage d'un registre, avant de capter le drone ; le drone n'émet
+    // que ses trames bloc. La position de l'intervalle 1 est authentifiée dès que sa clé est
+    // révélée, par le bloc de l'intervalle 3 (d = 2).
+    let d = drone(1);
+    let mut det = Detecteur::<CAP>::avec_ancrage(d.cle_publique.clone(), 50, &d.ancrage)
+        .expect("ancrage signé par le drone");
+    assert!(det.ancrage_recu());
+    let blocs: Vec<_> = vol(&d, 10).into_iter().step_by(4).collect(); // bloc, puis 3 fragments
+    let vus = recevoir(&mut det, &blocs);
+    assert_eq!(authentifies(&vus), (1..=8).collect::<Vec<_>>());
+    let premiere = vus.iter().find_map(|v| match v {
+        Vu::Authentifie { a, .. } => Some(*a),
+        _ => None,
+    });
+    assert_eq!(premiere, Some(T0 + 3 * DUREE + 100));
+}
+
+#[test]
+fn ancrage_hors_radio_signe_par_un_autre_refuse() {
+    let d = drone(1);
+    let autre = drone(2);
+    assert_eq!(
+        Detecteur::<CAP>::avec_ancrage(autre.cle_publique.clone(), 50, &d.ancrage).err(),
+        Some(ErreurAncrage::SignatureInvalide)
+    );
+}
+
+#[test]
+fn ancrage_hors_radio_les_faux_fragments_ne_comptent_plus() {
+    // Avec l'ancrage du registre, les fragments reçus par radio sont ignorés : les faux
+    // fragments (2.3c.4 à 2.3c.6) n'ont plus aucun effet, et ne coûtent aucune vérification.
+    let d = drone(1);
+    let mut det = Detecteur::<CAP>::avec_ancrage(d.cle_publique.clone(), 50, &d.ancrage).unwrap();
+    let mut trames = Vec::new();
+    for g in 0..7u8 {
+        trames.extend(fragments(
+            &faux_ancrage_numero(g),
+            &(0..NOMBRE_FRAGMENTS).collect::<Vec<_>>(),
+            T0 + 50 + 20 * u64::from(g),
+        ));
+    }
+    trames.extend(vol(&d, 6));
+    let vus = recevoir(&mut det, &trames);
+    assert!(
+        !vus.iter()
+            .any(|v| matches!(v, Vu::AncrageRefuse(_) | Vu::AncrageComplet(_)))
+    );
+    assert_eq!(authentifies(&vus), (1..=4).collect::<Vec<_>>());
+}
+
 // --- Déni de service par faux fragments (mesuré en 2.3c.4) ---
 
 /// Un faux ancrage, cohérent (sa tête correspond à ses morceaux) mais signé par personne.

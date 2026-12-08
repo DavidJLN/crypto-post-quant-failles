@@ -3,6 +3,7 @@
 //! ```text
 //! emetteur --mode legitime      --interface wlan0 [--duree-s 60] [--trames 4] [--graine-cle 1]
 //!                               [--cle-publique ~/banc-rid/cle-publique.bin]
+//!                               [--registre ~/banc-rid/registre.bin] [--sans-fragments]
 //! emetteur --mode drip          --interface wlan0 [--duree-s 60] [--trames 2] [--graine-cle 1]
 //!                               [--validite-s 120]
 //! emetteur --mode usurpateur    --interface wlan2 [--duree-s 60] [--trames 4] [--decalage 90000]
@@ -13,7 +14,9 @@
 //! ```
 //!
 //! - **legitime** : TESLA + ancrage ML-DSA, selon le calendrier (1 bloc + n − 1 fragments par
-//!   seconde). Écrit la clé publique pour le détecteur (« pré-installation »).
+//!   seconde). Écrit la clé publique pour le détecteur (« pré-installation »). Avec
+//!   `--registre`, dépose aussi l'ancrage du vol dans ce fichier, qui joue le rôle d'un registre
+//!   (option de l'étape 2.4) ; avec `--sans-fragments`, n'émet plus que les trames bloc.
 //! - **drip** (étape 2.4) : le même drone, authentifié comme DRIP (RFC 9575) : au créneau
 //!   « bloc », Basic ID + Location + Wrapper étendu signé en Ed25519, valide `validite-s` ; aux
 //!   autres créneaux, le Link par lequel l'autorité atteste la clé du drone. À `--trames 2`, c'est
@@ -39,7 +42,7 @@ use std::time::Duration;
 
 use banc::attaque::{FauxFragments, Rejoueur, falsifier, faux_ancrage};
 use banc::calendrier::{Calendrier, Contenu};
-use banc::cles::{ecrire_cle_publique, paire};
+use banc::cles::{ecrire_ancrage, ecrire_cle_publique, paire};
 use banc::drip::{cle_drone, link_du_vol, paquet_du_creneau};
 use banc::options::Options;
 use banc::radio::{Radio, adresse_mac};
@@ -109,8 +112,12 @@ impl Antenne {
 
 fn legitime(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     let duree_s: u32 = o.nombre("duree-s", 60)?;
-    let calendrier = Calendrier::nouveau(DUREE_INTERVALLE_MS, o.nombre("trames", 4)?)
-        .ok_or("--trames : au moins 2")?;
+    let calendrier = if o.drapeau("sans-fragments") {
+        Calendrier::sans_ancrage(DUREE_INTERVALLE_MS)
+    } else {
+        Calendrier::nouveau(DUREE_INTERVALLE_MS, o.nombre("trames", 4)?)
+            .ok_or("--trames : au moins 2")?
+    };
     let (cle_privee, cle_publique) = paire(o.nombre("graine-cle", 1)?);
     let chemin = PathBuf::from(o.texte("cle-publique", "cle-publique.bin"));
     ecrire_cle_publique(&chemin, &cle_publique)
@@ -128,6 +135,11 @@ fn legitime(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
         DELAI,
     );
     let ancrage = ancrage_en_octets(drone.parametres(), &signer(drone.parametres(), &cle_privee));
+    let registre = o.texte("registre", "");
+    if !registre.is_empty() {
+        let chemin = PathBuf::from(&registre);
+        ecrire_ancrage(&chemin, &ancrage).map_err(|e| format!("{registre} : {e}"))?;
+    }
     let trajectoire = Trajectoire::paris();
     println!(
         "drone légitime : T0 = {t0}, {n} intervalles, {} trames/s, clé publique dans {}",

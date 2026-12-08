@@ -38,7 +38,7 @@ use rid_trames::auth::{PageAuth, Reassembleur};
 use rid_trames::message::{BasicId, Message, Position, TypeMessage, type_de};
 use rid_trames::pack::Pack;
 use tesla_rid::ancrage::{
-    CleDeVerification, ErreurAncrage, TAILLE_IDENTIFIANT, TAILLE_PARAMETRES,
+    AncrageVerifie, CleDeVerification, ErreurAncrage, TAILLE_IDENTIFIANT, TAILLE_PARAMETRES,
     signature_depuis_octets, verifier,
 };
 use tesla_rid::format::Bloc;
@@ -190,6 +190,30 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
             compteur: 0,
             verifie: None,
         }
+    }
+
+    /// Un détecteur qui a reçu l'ancrage **hors radio** (d'un registre, avant le vol ou par le
+    /// réseau) : il vérifie la signature ML-DSA tout de suite, puis n'a plus besoin d'aucun
+    /// fragment. Les fragments reçus ensuite par radio sont ignorés, faux compris : la réserve
+    /// d'amorçage et son déni de service (2.3c.4 à 2.3c.6) disparaissent.
+    pub fn avec_ancrage(
+        cle: CleDeVerification,
+        ecart_horloge_max_ms: u64,
+        ancrage: &[u8; TAILLE_ANCRAGE],
+    ) -> Result<Self, ErreurAncrage> {
+        let verifie = verifier_ancrage(ancrage, &cle)?;
+        let mut detecteur = Self::nouveau(cle, ecart_horloge_max_ms);
+        detecteur.installer(verifie);
+        Ok(detecteur)
+    }
+
+    /// Passe en vérification avec cet ancrage vérifié.
+    fn installer(&mut self, ancrage: AncrageVerifie) {
+        let identifiant = ancrage.parametres().identifiant;
+        self.verifie = Some((
+            Recepteur::nouveau(ancrage, self.ecart_horloge_max_ms),
+            identifiant,
+        ));
     }
 
     /// Vrai une fois l'ancrage vérifié.
@@ -375,18 +399,9 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
             ancrage[debut..debut + longueur].copy_from_slice(&m.octets[..longueur]);
         }
         self.tetes[i] = None;
-        let (parametres, signature) = ancrage.split_at(TAILLE_PARAMETRES);
-        let resultat = match signature_depuis_octets(signature) {
-            Some(s) => verifier(parametres, &s, &self.cle),
-            None => Err(ErreurAncrage::SignatureInvalide),
-        };
-        match resultat {
+        match verifier_ancrage(&ancrage, &self.cle) {
             Ok(ancrage) => {
-                let identifiant = ancrage.parametres().identifiant;
-                self.verifie = Some((
-                    Recepteur::nouveau(ancrage, self.ecart_horloge_max_ms),
-                    identifiant,
-                ));
+                self.installer(ancrage);
                 // La réserve ne sert plus : on la vide (et les têtes avec).
                 self.reserve = [None; RESERVE];
                 self.tetes = [None; TETES];
@@ -455,6 +470,18 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
                 } => rapport(Signal::AlarmeHorloge { intervalle }, origine),
             },
         );
+    }
+}
+
+/// Vérifie la signature ML-DSA d'un ancrage complet (paramètres puis signature).
+fn verifier_ancrage(
+    ancrage: &[u8; TAILLE_ANCRAGE],
+    cle: &CleDeVerification,
+) -> Result<AncrageVerifie, ErreurAncrage> {
+    let (parametres, signature) = ancrage.split_at(TAILLE_PARAMETRES);
+    match signature_depuis_octets(signature) {
+        Some(s) => verifier(parametres, &s, cle),
+        None => Err(ErreurAncrage::SignatureInvalide),
     }
 }
 

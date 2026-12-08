@@ -428,3 +428,31 @@ fn drip_creneaux_position_puis_link() {
     assert_eq!(vus[0], SignalDrip::LinkVerifie);
     assert!(matches!(vus[1], SignalDrip::Authentifie { position, .. } if position == p));
 }
+
+// --- Ancrage distribué hors radio (option de l'étape 2.4) ---
+
+#[test]
+fn ancrage_ecrit_dans_le_registre_puis_relu() {
+    use banc::cles::{ecrire_ancrage, lire_ancrage};
+    use rid_auth::TAILLE_ANCRAGE;
+    let dossier = std::env::temp_dir().join(format!("banc-ancrage-{}", std::process::id()));
+    std::fs::create_dir_all(&dossier).unwrap();
+    let chemin = dossier.join("ancrage.bin");
+    let ancrage: [u8; TAILLE_ANCRAGE] = core::array::from_fn(|i| i as u8);
+    ecrire_ancrage(&chemin, &ancrage).unwrap();
+    assert_eq!(lire_ancrage(&chemin).unwrap(), ancrage);
+    // Un fichier de la mauvaise taille est refusé.
+    std::fs::write(&chemin, [0u8; 10]).unwrap();
+    assert!(lire_ancrage(&chemin).is_err());
+    std::fs::remove_dir_all(&dossier).unwrap();
+}
+
+#[test]
+fn calendrier_sans_ancrage_un_bloc_par_intervalle() {
+    // Quand l'ancrage passe par le registre, le drone n'émet plus que ses trames bloc.
+    let c = Calendrier::sans_ancrage(1000);
+    for i in [1, 2, 50] {
+        assert_eq!(c.creneaux(i).collect::<Vec<_>>(), [(500, Contenu::Bloc)]);
+    }
+    assert_eq!(c.intervalles_amorcage(), 0);
+}

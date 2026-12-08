@@ -2,7 +2,7 @@
 # Campagnes de mesure de l'étape 2.3c.4, sur le banc préparé par preparer.sh (sans sudo).
 #
 #     bash phase2-remoteid/banc/campagnes.sh [amorcage] [octets] [deni] [comparaison]
-#     (défaut : les trois premières ; comparaison = étape 2.4, TESLA contre DRIP)
+#     [registre]  (défaut : les trois premières ; comparaison et registre : étape 2.4)
 #
 # Radios : wlan0 drone, wlan1 détecteur, wlan2 attaquant. Résultats CSV dans
 # ~/banc-rid/mesures/ ; journaux de chaque essai dans ~/banc-rid/mesures/journaux/.
@@ -15,6 +15,8 @@
 # 3. deni     : déni de service par faux fragments, à plusieurs cadences d'attaque (2.3c.4 à 2.3c.6).
 # 4. comparaison : TESLA (mode legitime) contre DRIP (mode drip, RFC 9575), mêmes radios, même
 #    trajectoire : amorçage, octets émis, et attaques (usurpation, falsification, rejeu).
+# 5. registre : TESLA avec l'ancrage distribué hors radio (fichier « registre ») : amorçage avec
+#    et sans fragments, octets sans fragments, et l'attaque par fausses têtes nourries.
 set -uo pipefail
 
 B=~/banc-rid
@@ -179,6 +181,51 @@ comparaison() {
         echo "$schema,$a,$e,$(compte $drone_mac authentifie "$log"),$(compte $attaquant_mac authentifie "$log"),$refus,$(compte $attaquant_mac non_authentifie "$log")" | tee -a "$f"
       done
     done
+  done
+}
+
+registre() {
+  local R=$B/registre.bin
+  # Le drone dépose l'ancrage dans le registre au décollage ; on attend qu'il y soit.
+  drone_registre() {
+    rm -f "$R"
+    drone --registre "$R" "$@"
+    while [ ! -s "$R" ]; do sleep 0.05; done
+  }
+
+  local f=$M/registre-amorcage.csv
+  echo "fragments,essai,attente_ms,premiere_ms" > "$f"
+  for mode in avec sans; do
+    local option="--trames 4"
+    [ "$mode" = sans ] && option=--sans-fragments
+    for e in $(seq 1 "$ESSAIS"); do
+      local attente=$(( RANDOM % 1000 ))
+      drone_registre $option --duree-s 12
+      sleep "0.$(printf '%03d' "$attente")"
+      local log=$J/registre-$mode-e$e.log
+      "$B/detecteur" --interface wlan1 --cle-publique "$CLE" --registre "$R" --duree-s 8 > "$log" 2>&1
+      wait
+      echo "$mode,$e,$attente,$(delai 'position authentifiée après' "$log")" | tee -a "$f"
+    done
+  done
+
+  f=$M/registre-octets.csv
+  echo "fragments,duree_s,trames,octets" > "$f"
+  drone_registre --sans-fragments --duree-s 20; wait
+  sed -n "s/^legitime : \([0-9]*\) trames émises, \([0-9]*\) octets.*/sans,20,\1,\2/p" "$J/drone.log" | tee -a "$f"
+
+  # L'attaque la plus forte de 2.3c.6, contre un détecteur qui a l'ancrage du registre.
+  f=$M/registre-deni.csv
+  echo "attaque,essai,faux_emis,positions_authentifiees" > "$f"
+  for e in 1 2; do
+    drone_registre --trames 4 --duree-s 40
+    local log=$J/registre-deni-e$e.log
+    "$B/detecteur" --interface wlan1 --cle-publique "$CLE" --registre "$R" --duree-s 42 > "$log" 2>&1 &
+    "$B/emetteur" --mode faux-fragments --interface wlan2 --periode-ms 20 --nourries --duree-s 40 > "$J/attaquant.log" 2>&1
+    wait
+    local faux
+    faux=$(sed -n 's/^faux-fragments : \([0-9]*\) trames.*/\1/p' "$J/attaquant.log")
+    echo "20:nourries,$e,$faux,$(grep -E ' authentifie ' "$log" | awk '{s += $NF} END {print s + 0}')" | tee -a "$f"
   done
 }
 

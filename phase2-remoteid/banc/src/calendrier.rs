@@ -34,6 +34,15 @@ impl Calendrier {
         (duree_ms > 0 && trames >= 2).then_some(Self { duree_ms, trames })
     }
 
+    /// Un seul créneau par intervalle, la trame bloc : pour un drone dont l'ancrage est
+    /// distribué hors radio, par un registre (option de l'étape 2.4).
+    pub fn sans_ancrage(duree_ms: u64) -> Self {
+        Self {
+            duree_ms: duree_ms.max(1),
+            trames: 1,
+        }
+    }
+
     /// Les créneaux de l'intervalle `intervalle` (≥ 1) : (décalage depuis le début de
     /// l'intervalle en ms, contenu).
     pub fn creneaux(&self, intervalle: u32) -> impl Iterator<Item = (u64, Contenu)> + '_ {
@@ -52,7 +61,11 @@ impl Calendrier {
     }
 
     /// Nombre d'intervalles pour envoyer une fois tout l'ancrage.
+    /// 0 sans ancrage par radio.
     pub fn intervalles_amorcage(&self) -> u32 {
+        if self.trames < 2 {
+            return 0;
+        }
         (NOMBRE_FRAGMENTS as u32).div_ceil(self.trames - 1)
     }
 }

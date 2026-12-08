@@ -262,26 +262,86 @@ l'enfant (32 octets) et la signature du parent (64 octets).
 - **Les rejeux** sont mesurés sans l'observateur humain que la RFC suppose (§6.4.2). Avec lui,
   un rejeu à 60 s serait peut-être repéré à l'œil ; un rejeu à 3 s, sans doute pas.
 
+## 8. Option : l'ancrage distribué hors radio
+
+Fait le 8 décembre 2026, à la suite de la §6 : **et si l'ancrage ML-DSA n'avait pas à passer
+par la radio ?** Le drone le dépose dans un registre au décollage, le détecteur le récupère
+avant ou pendant l'observation, et la radio ne porte plus que les blocs TESLA.
+
+**Ce qui a été ajouté** (tests écrits d'abord, vus en échec à la compilation) :
+- `Detecteur::avec_ancrage` (`rid-auth`) : vérifie la signature ML-DSA de l'ancrage reçu hors
+  radio, puis passe aussitôt en vérification ; les fragments reçus par radio sont ensuite
+  ignorés. 3 tests : positions authentifiées sans aucun fragment (la 1re dès le bloc de
+  l'intervalle 3, d = 2) ; ancrage signé par un autre refusé ; 7 faux ancrages complets envoyés
+  avant le vol sans aucun effet ;
+- sur le banc, un fichier joue le registre : `emetteur --registre` y dépose l'ancrage,
+  `detecteur --registre` le lit avant d'écouter, et `emetteur --sans-fragments` n'émet plus que
+  les trames bloc (`Calendrier::sans_ancrage`). 2 tests ;
+- `campagnes.sh registre`.
+
+**Mesures** (5 essais, détecteur démarré au hasard dans la seconde) :
+
+| Configuration | 1re position authentifiée : moyenne (min – max) | Octets/s |
+|---|---|---|
+| TESLA, ancrage par radio, 4 trames/s (§4.1) | 8,2 s (7,9 – 8,6) | 996 |
+| TESLA, **ancrage du registre**, drone à 4 trames/s | **2,5 s** (2,3 – 2,7) | 996 |
+| TESLA, **ancrage du registre**, drone sans fragments (1 trame/s) | **2,7 s** (2,4 – 2,9) | **159** |
+| DRIP, 2 trames/s (§4.1) | 1,0 s (0,7 – 1,3) | 468 (238 avec un Link par minute) |
+
+Contre l'attaque la plus forte de 2.3c.6 (fausses têtes nourries, 50 faux fragments par
+seconde, 2 essais), un détecteur qui a l'ancrage du registre authentifie **38 positions sur
+40 s, comme sans attaque** (les 2 dernières attendent leur clé). Sans le registre, il n'en
+authentifiait aucune.
+
+Ce que disent ces chiffres :
+- **La prévision tient** : sans ancrage à recevoir, il ne reste que l'attente de la prochaine
+  trame bloc (moins d'une seconde) et la révélation de sa clé (d = 2 s), soit 2 à 3 s.
+- **L'écart avec DRIP tombe de 8 à environ 2 secondes**, et ce qui reste est propre à TESLA :
+  le délai de révélation, qu'on ne peut pas descendre sous 2 intervalles (RFC 4082, §3.6). Avec
+  des intervalles plus courts (0,5 s), il passerait vers 1 à 1,5 s, au prix de deux blocs par
+  seconde.
+- **Le débit devient le plus faible des trois** : 159 octets/s pour une position authentifiée
+  par seconde (le bloc TESLA ajoute 50 octets à la trame ordinaire de 109), contre 238 pour DRIP
+  au minimum.
+- **Le déni de service de l'amorçage disparaît** : il n'y a plus de réserve à saturer.
+
+**Ce que cela suppose** :
+- **un réseau au décollage** : l'ancrage est propre à chaque vol (K₀, T₀, N) ; le drone ou son
+  télépilote doit le déposer avant de voler. C'est déjà le cas pour le Remote ID « réseau » et
+  les services de gestion du trafic (UTM), et DRIP prévoit des registres consultables par DNS ;
+- **un réseau chez l'observateur, au moins une fois** : pour récupérer l'ancrage. Sans réseau,
+  l'amorçage par radio (2.3c) reste le secours : un drone peut garder ses fragments, et les deux
+  modes coexistent (1re ligne du tableau) ;
+- **un registre à qui l'on n'a pas à faire confiance** : l'ancrage est signé par le drone en
+  ML-DSA. Un registre malveillant ou compromis peut le retenir (déni de service), mais pas le
+  falsifier. Et par le réseau, la taille des objets post-quantiques ne pose plus de problème :
+  le registre pourrait aussi distribuer la clé publique ML-DSA du drone, attestée par une
+  autorité avec une signature post-quantique, ce que ne permet pas le Link de DRIP (§6).
+
 ## Vérifications
 
 - `rid-drip` : 19 tests (vecteurs et formats 8, détecteur 11), clippy sans avertissement,
   `cargo fmt`. Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
-- `banc` : 17 tests (dont 3 pour DRIP), clippy sans avertissement, `cargo fmt` ; campagne
-  `comparaison` ci-dessus.
+- `banc` : 19 tests (dont 3 pour DRIP et 2 pour le registre), clippy sans avertissement,
+  `cargo fmt` ; campagnes `comparaison` et `registre` ci-dessus.
+- `rid-auth` : 20 tests (dont 3 pour l'ancrage hors radio), clippy sans avertissement,
+  `cargo fmt`. Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 
 **Reproduire** (dans la machine virtuelle, après `cargo build --release` dans `banc` et
 `sudo bash phase2-remoteid/banc/preparer.sh`) :
 
 ```bash
 bash phase2-remoteid/banc/campagnes.sh comparaison   # environ 25 minutes
+bash phase2-remoteid/banc/campagnes.sh registre      # environ 5 minutes
 $CARGO_TARGET_DIR/release/couts                      # coûts de calcul, sans radio
 ```
 
-Mesures hors du dépôt, dans la machine virtuelle : `~/banc-rid/mesures/comparaison-*.csv`.
+Mesures hors du dépôt, dans la machine virtuelle : `~/banc-rid/mesures/comparaison-*.csv` et
+`registre-*.csv`.
 
 ## Reste à faire
 
-- En option : le brouillon de format *Frame* DRIP pour le bloc TESLA (§6), et la distribution de
-  l'ancrage ML-DSA par le registre DRIP.
-- En option : une preuve formelle du protocole (Tamarin).
-- Mesurer les coûts de calcul sur une vraie carte (ESP32-C5), si une carte est disponible.
+- En option : le brouillon de format *Frame* DRIP pour le bloc TESLA (§6). L'ancrage distribué
+  hors radio est fait (§8).
+- Écartés le 8 décembre 2026 : la preuve formelle du protocole (Tamarin) et les mesures sur
+  une vraie carte (ESP32-C5).
