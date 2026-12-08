@@ -1,0 +1,27 @@
+# Option de l'étape 2.4 : le bloc TESLA dans un Frame DRIP (RFC 9575, §4.5), Frame Type
+# expérimental 0xF0. Un Frame est toujours signé par le drone (Ed25519) : la construction est
+# donc hybride. Les observateurs DRIP actuels vérifient la signature ; ceux qui connaissent
+# TESLA (ancrage ML-DSA reçu du registre) gagnent la résistance au quantique et le refus du
+# rejeu. Spécifiée par le brouillon `brouillon/draft-drip-tesla-frame-00.md`.
+#
+# `no_std` et sans allocation, comme les crates qu'il relie.
+[package]
+name = "rid-hybride"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tesla-rid = { path = "../tesla-rid" }
+rid-trames = { path = "../rid-trames" }
+rid-drip = { path = "../rid-drip" }
+ed25519-dalek = { version = "2", default-features = false }
+# La permutation Keccak-f[1600], pour cSHAKE128 (l'empreinte des Manifests DRIP, §4.4.3) :
+# sha3 0.11 ne fournit plus cSHAKE.
+keccak = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+# Contrôle de cSHAKE128 : avec N et S vides, c'est SHAKE128.
+sha3 = { version = "0.11", default-features = false }
+# La paire ML-DSA du drone dans les tests (même version que tesla-rid).
+ml-dsa = { version = "=0.1.0-rc.3", default-features = false }

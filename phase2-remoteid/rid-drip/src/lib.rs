@@ -52,6 +52,15 @@ pub const TAILLE_LINK: usize = 1 + 4 + 4 + TAILLE_DET + TAILLE_HI + TAILLE_DET +
 /// Taille d'un Wrapper étendu (sans message) : SAM Type + 88 octets.
 pub const TAILLE_WRAPPER_ETENDU: usize = 1 + 4 + 4 + TAILLE_DET + TAILLE_SIGNATURE;
 
+/// SAM Type du *Frame* (§4.5) : la structure signée, avec un *Frame Type* en tête de l'Evidence.
+pub const SAM_FRAME: u8 = 0x04;
+/// Taille d'un Frame sans données : SAM Type, VNB, VNA, Frame Type, DET, signature.
+pub const TAILLE_FRAME_VIDE: usize = 1 + 4 + 4 + 1 + TAILLE_DET + TAILLE_SIGNATURE;
+/// Données au plus dans un Frame (§4.5 : 111 octets après le Frame Type).
+pub const FRAME_DONNEES_MAX: usize = 111;
+/// Taille maximale d'un Frame (201 octets, la limite d'une charge).
+pub const TAILLE_FRAME_MAX: usize = TAILLE_FRAME_VIDE + FRAME_DONNEES_MAX;
+
 /// Pourquoi une charge DRIP est refusée.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErreurDrip {
@@ -185,6 +194,64 @@ pub fn verifier_wrapper(
         vna: lire(vna),
         det: det.try_into().map_err(|_| ErreurDrip::Format)?,
     })
+}
+
+/// Signe un *Frame* (§4.5) : `type_frame` puis `donnees` forment l'Evidence de la structure
+/// signée (§4.1). Rend les octets et leur nombre. Plus de [`FRAME_DONNEES_MAX`] : `Format`.
+pub fn signer_frame(
+    cle: &SigningKey,
+    vnb: u32,
+    vna: u32,
+    det: &[u8; TAILLE_DET],
+    type_frame: u8,
+    donnees: &[u8],
+) -> Result<([u8; TAILLE_FRAME_MAX], usize), ErreurDrip> {
+    if donnees.len() > FRAME_DONNEES_MAX {
+        return Err(ErreurDrip::Format);
+    }
+    let n = TAILLE_FRAME_VIDE + donnees.len();
+    let mut f = [0u8; TAILLE_FRAME_MAX];
+    f[0] = SAM_FRAME;
+    f[1..5].copy_from_slice(&vnb.to_le_bytes());
+    f[5..9].copy_from_slice(&vna.to_le_bytes());
+    f[9] = type_frame;
+    let fin_evidence = 10 + donnees.len();
+    f[10..fin_evidence].copy_from_slice(donnees);
+    f[fin_evidence..fin_evidence + TAILLE_DET].copy_from_slice(det);
+    let signature = cle.sign(&f[1..fin_evidence + TAILLE_DET]);
+    f[fin_evidence + TAILLE_DET..n].copy_from_slice(&signature.to_bytes());
+    Ok((f, n))
+}
+
+/// Vérifie un *Frame* : rend la preuve, le *Frame Type* et les données. Comme le demande la RFC,
+/// la signature est vérifiée quel que soit le Frame Type ; lire les données est l'affaire de
+/// la spécification de ce type.
+pub fn verifier_frame<'a>(
+    cle: &VerifyingKey,
+    charge: &'a [u8],
+) -> Result<(Preuve, u8, &'a [u8]), ErreurDrip> {
+    match charge.first() {
+        Some(&SAM_FRAME) => {}
+        Some(&autre) => return Err(ErreurDrip::SamType(autre)),
+        None => return Err(ErreurDrip::Format),
+    }
+    if !(TAILLE_FRAME_VIDE..=TAILLE_FRAME_MAX).contains(&charge.len()) {
+        return Err(ErreurDrip::Format);
+    }
+    let (signe, signature) = charge[1..].split_at(charge.len() - 1 - TAILLE_SIGNATURE);
+    let signature = Signature::from_slice(signature).map_err(|_| ErreurDrip::Format)?;
+    cle.verify_strict(signe, &signature)
+        .map_err(|_| ErreurDrip::Signature)?;
+    let (vnb, reste) = signe.split_at(4);
+    let (vna, reste) = reste.split_at(4);
+    let (evidence, det) = reste.split_at(reste.len() - TAILLE_DET);
+    let lire = |o: &[u8]| u32::from_le_bytes([o[0], o[1], o[2], o[3]]);
+    let preuve = Preuve {
+        vnb: lire(vnb),
+        vna: lire(vna),
+        det: det.try_into().map_err(|_| ErreurDrip::Format)?,
+    };
+    Ok((preuve, evidence[0], &evidence[1..]))
 }
 
 /// Un Link décodé (*Broadcast Endorsement* : le parent atteste la clé de l'enfant).

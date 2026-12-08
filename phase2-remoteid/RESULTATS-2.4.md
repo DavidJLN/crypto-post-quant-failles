@@ -59,7 +59,9 @@ En écrivant les tests contre les exemples de l'annexe B.2.1 :
 
 Aucun ne touche la cryptographie : **la signature Ed25519 du Wrapper de l'exemple est valide**,
 et notre bibliothèque la vérifie (test `wrapper_de_la_rfc_verifie_avec_la_cle_de_l_exemple`).
-Les errata publiés de la RFC n'ont pas été consultés : ces écarts y figurent peut-être déjà.
+Les errata publiés de la RFC, consultés le 8 décembre 2026 (site des errata du RFC Editor et
+datatracker de l'IETF), n'en mentionnent aucun : ces écarts pourraient faire l'objet d'errata
+(à déclarer sur https://www.rfc-editor.org/errata.php).
 
 ## 3. Ce qui a été construit
 
@@ -318,9 +320,67 @@ Ce que disent ces chiffres :
   le registre pourrait aussi distribuer la clé publique ML-DSA du drone, attestée par une
   autorité avec une signature post-quantique, ce que ne permet pas le Link de DRIP (§6).
 
+## 9. Option : le brouillon « bloc TESLA dans un Frame DRIP »
+
+Fait le 8 décembre 2026 : [`brouillon/draft-drip-tesla-frame-00.md`](brouillon/draft-drip-tesla-frame-00.md),
+en anglais (langue de l'IETF), au format kramdown-rfc. Statut visé : *Experimental*.
+
+**Ce qu'a changé la relecture de la RFC** : la §6 supposait que le bloc TESLA (32 octets, 2
+pages) se glisserait tel quel dans un *Frame*. Ce n'est pas le cas : un *Frame* utilise la
+structure signée de la §4.1, et l'observateur **doit** en vérifier la signature (§4.5). Il
+coûte donc toujours 90 octets (VNB, VNA, Frame Type, DET, signature Ed25519). Le choix fait :
+une construction **hybride**, conforme à la RFC telle quelle, plutôt qu'une extension sans
+signature qui toucherait au registre des SAM Types (géré par l'OACI pour l'ASTM).
+
+**Le format** (Frame Type 0xF0, le premier de la plage expérimentale) :
+
+```text
+  Frame Type 0xF0 | bloc TESLA (31 o) | empreinte des messages couverts (8 o)
+```
+
+- L'**empreinte** des messages couverts (Basic ID et Location, rangés par Message Type comme
+  pour le Wrapper étendu) est celle des Manifests (cSHAKE128, 64 bits, §4.4.3). La signature
+  Ed25519 couvre ainsi la position, comme un Wrapper étendu. Sans elle, un observateur DRIP
+  n'aurait rien appris de la position : la signature n'aurait couvert que l'étiquette TESLA,
+  qu'il ne sait pas vérifier.
+- **129 octets, 6 pages**, soit 259 octets par trame : plus qu'un Wrapper étendu (234) et que
+  le type privé de 2.3c (159). C'est le prix de la double couche.
+- **Trois niveaux d'observateur** : celui qui ne connaît que la RFC 9575 vérifie la signature
+  (il sait seulement que le drone émet) ; celui qui connaît le Frame Type 0xF0 authentifie la
+  position classiquement ; celui qui a l'ancrage ML-DSA du registre (§8) l'authentifie aussi par
+  TESLA, ce qui résiste au quantique et refuse le rejeu au-delà de 2 s.
+
+**Ce qui a été construit** (tests écrits d'abord et vus en échec, à la compilation ou à
+l'exécution) :
+- `rid-drip` : le *Frame* générique (`signer_frame`, `verifier_frame`), 7 tests. Un test a
+  fait changer le code : un Wrapper présenté comme Frame était signalé « format » au lieu de
+  « SAM Type » ; le SAM Type est maintenant contrôlé en premier ;
+- `rid-hybride` (nouvelle bibliothèque `no_std`) : cSHAKE128 écrit sur la permutation Keccak
+  (`sha3` 0.11 ne le fournit plus), vérifié contre les deux exemples de la NIST SP 800-185 et
+  contre SHAKE128 ; le paquet hybride et sa vérification. 13 tests, dont :
+  - le vol complet (les deux couches authentifient les intervalles 1 à 8) ;
+  - le rejeu à 3 s, accepté par la couche DRIP et refusé par TESLA (`TropTard`) ;
+  - le **faussaire quantique** : un attaquant qui a la clé privée Ed25519 signe une fausse
+    position ; la couche DRIP l'accepte, TESLA la refuse quand K₅ est révélée
+    (`EtiquetteInvalide`). En écrivant ce test, une attente était fausse : le faux bloc recopie
+    la clé K₃, déjà publique, qui authentifie donc légitimement l'intervalle 3 ;
+  - les vecteurs de l'annexe A du brouillon, **relus dans le brouillon lui-même** et comparés
+    aux octets produits : brouillon et code ne peuvent pas diverger sans qu'un test échoue.
+
+**Limites** :
+- le format hybride n'a pas été passé sur le banc : ses tailles sont calculées, ses coûts se
+  déduisent de la §4.4 (une vérification Ed25519 plus une vérification TESLA) ;
+- le brouillon n'a pas été mis en forme : `kramdown-rfc` et `xml2rfc` ne sont pas installés.
+  Pour le faire : `gem install kramdown-rfc` et `pip install xml2rfc`, puis
+  `kdrfc brouillon/draft-drip-tesla-frame-00.md` ;
+- l'auteur est laissé à « TBD », et le nom du fichier devra porter celui de l'auteur pour une
+  soumission individuelle (`draft-<nom>-drip-tesla-frame-00`) ;
+- le lien entre la clé publique ML-DSA et le DET est renvoyé au registre : le brouillon dit
+  qu'il doit être post-quantique, mais ne le spécifie pas.
+
 ## Vérifications
 
-- `rid-drip` : 19 tests (vecteurs et formats 8, détecteur 11), clippy sans avertissement,
+- `rid-drip` : 26 tests (vecteurs et formats 8, détecteur 11, Frame 7), clippy sans avertissement,
   `cargo fmt`. Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 - `banc` : 19 tests (dont 3 pour DRIP et 2 pour le registre), clippy sans avertissement,
   `cargo fmt` ; campagnes `comparaison` et `registre` ci-dessus.
@@ -339,9 +399,13 @@ $CARGO_TARGET_DIR/release/couts                      # coûts de calcul, sans ra
 Mesures hors du dépôt, dans la machine virtuelle : `~/banc-rid/mesures/comparaison-*.csv` et
 `registre-*.csv`.
 
+- `rid-hybride` : 13 tests (cSHAKE128 4, paquet hybride 8, vecteurs du brouillon 1), clippy
+  sans avertissement, `cargo fmt`. Compile sans std pour les deux mêmes cibles.
+
 ## Reste à faire
 
-- En option : le brouillon de format *Frame* DRIP pour le bloc TESLA (§6). L'ancrage distribué
-  hors radio est fait (§8).
+- Les deux options retenues sont faites : l'ancrage hors radio (§8) et le brouillon (§9).
+- Si le brouillon doit être soumis : le mettre en forme (`kdrfc`), choisir l'auteur et le nom,
+  et, en amont, signaler les 4 écarts de la RFC 9575 (§2) comme errata.
 - Écartés le 8 décembre 2026 : la preuve formelle du protocole (Tamarin) et les mesures sur
   une vraie carte (ESP32-C5).

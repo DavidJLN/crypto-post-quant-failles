@@ -214,8 +214,11 @@ rust-crypto/
     ├── rid-auth/             étape 2.3c.2 : TESLA dans les trames (blocs, ancrage en 18 fragments
     │                         dont une tête d'empreintes, détecteur ; 2.3c.6 : morceaux attendus
     │                         protégés ; 2.4 : ancrage reçu hors radio), 20 tests
-    ├── rid-drip/             étape 2.4 : DRIP (Link, Wrapper Ed25519, détecteur), no_std,
-    │                         vérifié contre les vecteurs de la RFC 9575, 19 tests
+    ├── brouillon/            étape 2.4 (option) : brouillon IETF « TESLA dans un Frame DRIP »
+    ├── rid-drip/             étape 2.4 : DRIP (Link, Wrapper, Frame Ed25519, détecteur), no_std,
+    │                         vérifié contre les vecteurs de la RFC 9575, 26 tests
+    ├── rid-hybride/          étape 2.4 (option) : bloc TESLA dans un Frame DRIP, cSHAKE128,
+    │                         vecteurs du brouillon relus par les tests, no_std, 13 tests
     ├── banc/                 étape 2.3c.3 : émetteur (légitime, usurpateur, rejeu, falsification) et
     │                         détecteur sur radios mac80211_hwsim, `preparer.sh`, `campagnes.sh`
     │                         (2.3c.4 : faux-fragments, mesures ; 2.3c.6 : `--nourries` ; 2.4 : mode
@@ -1091,7 +1094,11 @@ par une seule signature **ML-DSA** par vol.
 > post-quantique normalisée ne tient dans ses formats (201 octets au plus). Option faite :
 > l'ancrage ML-DSA distribué hors radio (par un registre) ramène la 1re position authentifiée
 > à 2,5 s, le débit à 159 octets/s (le plus faible des deux schémas), et supprime le déni de
-> service de l'amorçage.
+> service de l'amorçage. Option faite : un brouillon IETF expérimental
+> ([`draft-drip-tesla-frame-00`](phase2-remoteid/brouillon/draft-drip-tesla-frame-00.md)) qui
+> loge le bloc TESLA dans un Frame DRIP. Le Frame imposant une signature Ed25519, la
+> construction est hybride : 259 octets par trame, compatible avec les observateurs DRIP
+> actuels, et résistante au quantique comme au rejeu pour ceux qui ont l'ancrage.
 
 ### Le problème
 
@@ -1241,7 +1248,7 @@ de vraies trames mais sans aucune onde émise.
 | 2.1 | Lire les sources : `opendroneid-core-c` (format F3411), RFC 4082 (TESLA), RFC 9575 (DRIP), documentation OSNMA, arrêté français du 27 décembre 2019. Tailles et cadences confirmées ; textes FAA et UE, et F3411 elle-même, non lus ([résultats](phase2-remoteid/RESULTATS-2.1.md)) | ✅ |
 | 2.2 | Bibliothèque Rust `no_std` `tesla-rid` (47 tests, compile pour RISC-V et ARM Cortex-M) et simulateur de vol (12 tests) : 0 faux message accepté avec une horloge correcte ; horloge en retard de 3 s → attaque réussie mais détectable ([résultats](phase2-remoteid/RESULTATS-2.2.md)) | ✅ |
 | 2.3 | a) alarme d'horloge (une vraie clé « en avance » prouve que l'horloge retarde : 0 faux accepté au lieu de 3 600, sauf si l'attaquant brouille aussi le drone) et points de reprise (démo 242 s → 4,5 s) ✅ ; b) temps constant (cargo-checkct) : émetteur (graine → bloc) et comparaisons du récepteur `secure` sur ARM et x86, témoin `insecure` ✅ ; c) banc virtuel (`mac80211_hwsim`) : émetteur Rust avec 5 modes (le C par FFI attendra une carte), détecteur Rust, mesures, déni de service par faux fragments et ses parades (tête d'empreintes, morceaux attendus protégés) ✅ ([résultats](phase2-remoteid/RESULTATS-2.3.md)) | ✅ |
-| 2.4 | Comparaison mesurée avec DRIP : bibliothèque `rid-drip` vérifiée contre les vecteurs de la RFC 9575 (4 écarts relevés dans la RFC), mode DRIP du banc, campagne amorçage / octets / attaques, coûts de calcul ([résultats](phase2-remoteid/RESULTATS-2.4.md)) ✅ ; option faite : ancrage ML-DSA distribué hors radio (1re position authentifiée à 2,5 s, 159 octets/s) ✅ ; en option : brouillon de format « Frame » DRIP pour le bloc TESLA | ✅ |
+| 2.4 | Comparaison mesurée avec DRIP : bibliothèque `rid-drip` vérifiée contre les vecteurs de la RFC 9575 (4 écarts relevés dans la RFC), mode DRIP du banc, campagne amorçage / octets / attaques, coûts de calcul ([résultats](phase2-remoteid/RESULTATS-2.4.md)) ✅ ; options faites : ancrage ML-DSA distribué hors radio (1re position authentifiée à 2,5 s, 159 octets/s) ✅, brouillon IETF « TESLA dans un Frame DRIP » (hybride Ed25519 + TESLA, bibliothèque `rid-hybride`, vecteurs de test) ✅ | ✅ |
 
 ---
 
