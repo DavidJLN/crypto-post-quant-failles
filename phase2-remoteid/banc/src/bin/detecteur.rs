@@ -1,9 +1,13 @@
-//! Le détecteur du banc : capture les beacons Remote ID et vérifie TESLA.
+//! Le détecteur du banc : capture les beacons Remote ID et vérifie TESLA, ou DRIP.
 //!
 //! ```text
 //! detecteur --interface wlan1 --cle-publique ~/banc-rid/cle-publique.bin
 //!           [--duree-s 70] [--ecart-ms 50] [--verbeux]
+//! detecteur --drip --interface wlan1 [--duree-s 70] [--tolerance-s 1] [--verbeux]
 //! ```
+//!
+//! Avec `--drip` (étape 2.4), seule la clé de l'autorité est connue à l'avance (`banc::drip`) ;
+//! le « délai d'ancrage » du bilan est alors celui du premier Link vérifié.
 //!
 //! À la fin, le bilan : délai avant l'ancrage vérifié et avant la première position
 //! authentifiée, puis les comptes de chaque signal, par adresse source.
@@ -12,12 +16,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use banc::bilan::{Bilan, adresse, adresse_texte, nom, origine};
+use banc::bilan::{Bilan, adresse, adresse_texte, nom, nom_drip, origine};
 use banc::cles::lire_cle_publique;
-use banc::maintenant_ms;
+use banc::drip::cle_autorite;
 use banc::options::Options;
 use banc::radio::Radio;
+use banc::{horodatage_f3411, maintenant_ms};
 use rid_auth::detecteur::{Detecteur, Signal};
+use rid_drip::detecteur::{DetecteurDrip, SignalDrip};
 use rid_trames::beacon::extraire;
 
 /// Places du récepteur TESLA pour les messages en attente (d = 2, une trame bloc par seconde,
@@ -31,10 +37,13 @@ fn principal() -> Result<(), String> {
     let duree_s: u64 = o.nombre("duree-s", 70)?;
     let verbeux = o.drapeau("verbeux");
 
-    let cle = lire_cle_publique(&chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
     let mut radio = Radio::ouvrir(&interface, Duration::from_millis(50)).map_err(|e| {
         format!("{interface} : {e} (mode moniteur ? capacité cap_net_raw ? voir preparer.sh)")
     })?;
+    if o.drapeau("drip") {
+        return ecoute_drip(&o, &mut radio, &interface, duree_s, verbeux);
+    }
+    let cle = lire_cle_publique(&chemin).map_err(|e| format!("{} : {e}", chemin.display()))?;
     let mut detecteur = Detecteur::<CAPACITE>::nouveau(cle, o.nombre("ecart-ms", 50)?);
     let debut = maintenant_ms();
     let mut bilan = Bilan::nouveau(debut);
@@ -83,6 +92,59 @@ fn principal() -> Result<(), String> {
                     );
                 }
                 bilan.noter(t, source, &signal);
+            },
+        );
+    }
+    println!("--- bilan ({trames} beacons Remote ID reçus) ---");
+    print!("{}", bilan.texte());
+    Ok(())
+}
+
+/// La même écoute, vérifiée par DRIP.
+fn ecoute_drip(
+    o: &Options,
+    radio: &mut Radio,
+    interface: &str,
+    duree_s: u64,
+    verbeux: bool,
+) -> Result<(), String> {
+    let mut detecteur =
+        DetecteurDrip::nouveau(cle_autorite().verifying_key(), o.nombre("tolerance-s", 1)?);
+    let debut = maintenant_ms();
+    let mut bilan = Bilan::nouveau(debut);
+    let mut trames = 0u64;
+    println!("détecteur DRIP : écoute sur {interface} pendant {duree_s} s");
+    while maintenant_ms() < debut + duree_s * 1000 {
+        let Some(trame) = radio.recevoir().map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let Some(extrait) = extraire(trame) else {
+            continue;
+        };
+        trames += 1;
+        let t = maintenant_ms();
+        let source = extrait.source;
+        detecteur.traiter(
+            horodatage_f3411(t),
+            extrait.pack,
+            &mut |signal: SignalDrip| {
+                if verbeux {
+                    let detail = match &signal {
+                        SignalDrip::Authentifie { position, .. } => format!(
+                            " lat={:.6} lon={:.6}",
+                            position.latitude_deg(),
+                            position.longitude_deg()
+                        ),
+                        _ => String::new(),
+                    };
+                    println!(
+                        "{:>7} ms  {}  {}{detail}",
+                        t - debut,
+                        adresse_texte(&source),
+                        nom_drip(&signal)
+                    );
+                }
+                bilan.noter_drip(t, source, &signal);
             },
         );
     }

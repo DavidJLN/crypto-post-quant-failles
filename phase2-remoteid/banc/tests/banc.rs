@@ -358,3 +358,73 @@ fn bilan_compte_par_source_et_note_la_premiere_authentification() {
     assert!(texte.contains("02:00:00:00:02:00"));
     assert!(texte.contains("rejete_trop_tard"));
 }
+
+// --- DRIP (étape 2.4) ---
+
+#[test]
+fn drip_link_du_vol_signe_par_l_autorite_pre_installee() {
+    use banc::drip::{DET_DRONE, cle_autorite, cle_drone, link_du_vol};
+    let l = link_du_vol(&cle_drone(1).verifying_key(), 1000);
+    let link = rid_drip::decoder_link(&l).unwrap();
+    assert_eq!(link.verifier(&cle_autorite().verifying_key()), Ok(()));
+    assert_eq!(link.det_enfant, DET_DRONE);
+    assert_eq!(link.cle_enfant(), Ok(cle_drone(1).verifying_key()));
+    // Valide pendant tout le vol (au moins une heure à partir du décollage).
+    assert!(link.vnb <= 1000 && link.vna >= 1000 + 3600);
+    assert_ne!(cle_drone(1).verifying_key(), cle_drone(2).verifying_key());
+    assert_ne!(cle_drone(1).verifying_key(), cle_autorite().verifying_key());
+}
+
+#[test]
+fn bilan_drip_link_puis_positions() {
+    use banc::bilan::nom_drip;
+    use banc::drip::DET_DRONE;
+    use rid_drip::detecteur::{RaisonDrip, SignalDrip};
+    use rid_drip::emission::basic_id_drip;
+    assert_eq!(nom_drip(&SignalDrip::LinkVerifie), "link_verifie");
+    assert_eq!(nom_drip(&SignalDrip::SansCle), "sans_cle");
+    assert_eq!(
+        nom_drip(&SignalDrip::Rejete(RaisonDrip::HorsFenetre)),
+        "rejete_hors_fenetre"
+    );
+    let drone = [2, 0, 0, 0, 0, 0];
+    let authentifie = SignalDrip::Authentifie {
+        basic_id: basic_id_drip(&DET_DRONE),
+        position: Position::default(),
+    };
+    // Mêmes noms que TESLA (« authentifie », délai d'« ancrage ») : campagnes.sh lit les deux.
+    assert_eq!(nom_drip(&authentifie), "authentifie");
+    let mut bilan = Bilan::nouveau(1000);
+    bilan.noter_drip(1200, drone, &SignalDrip::SansCle);
+    bilan.noter_drip(1500, drone, &SignalDrip::LinkVerifie);
+    bilan.noter_drip(1800, drone, &authentifie);
+    bilan.noter_drip(1900, drone, &authentifie);
+    assert_eq!(bilan.ancrage_apres_ms(), Some(500));
+    assert_eq!(bilan.premiere_authentification_apres_ms(), Some(800));
+    assert_eq!(bilan.compte(drone, "authentifie"), 2);
+    assert_eq!(bilan.compte(drone, "sans_cle"), 1);
+}
+
+#[test]
+fn drip_creneaux_position_puis_link() {
+    // Le créneau « bloc » porte la position signée ; les créneaux « fragment », le Link. À
+    // n = 2, c'est la configuration recommandée par la RFC 9575 pour le Wi-Fi (§6.4).
+    use banc::drip::{cle_autorite, cle_drone, link_du_vol, paquet_du_creneau};
+    use rid_drip::detecteur::{DetecteurDrip, SignalDrip};
+    let drone = cle_drone(1);
+    let link = link_du_vol(&drone.verifying_key(), 5000);
+    let p = Trajectoire::paris().position(3.0);
+    let octets = |c: Contenu| {
+        let (m, n) = paquet_du_creneau(c, &drone, 5010, 120, &p, &link);
+        let mut sortie = [0u8; TAILLE_MAX_PACK];
+        let l = encoder_pack(&m[..n], &mut sortie).unwrap();
+        sortie[..l].to_vec()
+    };
+    let mut det = DetecteurDrip::nouveau(cle_autorite().verifying_key(), 0);
+    let mut vus = Vec::new();
+    for c in [Contenu::Fragment(0), Contenu::Bloc] {
+        det.traiter(5010, &octets(c), &mut |s| vus.push(s));
+    }
+    assert_eq!(vus[0], SignalDrip::LinkVerifie);
+    assert!(matches!(vus[1], SignalDrip::Authentifie { position, .. } if position == p));
+}

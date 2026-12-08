@@ -1,0 +1,11 @@
+# DRIP (RFC 9575) : l'authentification Remote ID de l'IETF, signée en Ed25519. Point de
+# comparaison de l'étape 2.4 avec notre construction (TESLA + ancrage ML-DSA, rid-auth).
+[package]
+name = "rid-drip"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rid-trames = { path = "../rid-trames" }
+ed25519-dalek = { version = "2", default-features = false }

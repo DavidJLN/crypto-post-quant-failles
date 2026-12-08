@@ -3,6 +3,8 @@
 //! ```text
 //! emetteur --mode legitime      --interface wlan0 [--duree-s 60] [--trames 4] [--graine-cle 1]
 //!                               [--cle-publique ~/banc-rid/cle-publique.bin]
+//! emetteur --mode drip          --interface wlan0 [--duree-s 60] [--trames 2] [--graine-cle 1]
+//!                               [--validite-s 120]
 //! emetteur --mode usurpateur    --interface wlan2 [--duree-s 60] [--trames 4] [--decalage 90000]
 //! emetteur --mode rejeu         --interface wlan2 [--duree-s 60] [--retard-ms 3000]
 //! emetteur --mode falsification --interface wlan2 [--duree-s 60] [--decalage 10000]
@@ -12,6 +14,10 @@
 //!
 //! - **legitime** : TESLA + ancrage ML-DSA, selon le calendrier (1 bloc + n − 1 fragments par
 //!   seconde). Écrit la clé publique pour le détecteur (« pré-installation »).
+//! - **drip** (étape 2.4) : le même drone, authentifié comme DRIP (RFC 9575) : au créneau
+//!   « bloc », Basic ID + Location + Wrapper étendu signé en Ed25519, valide `validite-s` ; aux
+//!   autres créneaux, le Link par lequel l'autorité atteste la clé du drone. À `--trames 2`, c'est
+//!   la configuration recommandée par la RFC pour le Wi-Fi.
 //! - **usurpateur** : même identifiant, positions décalées (par défaut ≈ 1 km), aucune
 //!   authentification. Avec `--decalage 0`, c'est aussi la **référence** : un drone Remote ID
 //!   ordinaire, pour mesurer ce que l'authentification ajoute.
@@ -34,6 +40,7 @@ use std::time::Duration;
 use banc::attaque::{FauxFragments, Rejoueur, falsifier, faux_ancrage};
 use banc::calendrier::{Calendrier, Contenu};
 use banc::cles::{ecrire_cle_publique, paire};
+use banc::drip::{cle_drone, link_du_vol, paquet_du_creneau};
 use banc::options::Options;
 use banc::radio::{Radio, adresse_mac};
 use banc::trajectoire::Trajectoire;
@@ -149,6 +156,39 @@ fn legitime(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     Ok(())
 }
 
+/// Le drone authentifié par DRIP, sur le même calendrier et la même trajectoire que `legitime`.
+fn drip(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
+    let duree_s: u32 = o.nombre("duree-s", 60)?;
+    let trames: u32 = o.nombre("trames", 2)?;
+    let calendrier =
+        Calendrier::nouveau(DUREE_INTERVALLE_MS, trames).ok_or("--trames : au moins 2")?;
+    let validite_s: u32 = o.nombre("validite-s", 120)?;
+    let cle = cle_drone(o.nombre("graine-cle", 1)?);
+    let t0 = maintenant_ms() / DUREE_INTERVALLE_MS * DUREE_INTERVALLE_MS;
+    let link = link_du_vol(&cle.verifying_key(), horodatage_f3411(t0));
+    let trajectoire = Trajectoire::paris();
+    println!("drone DRIP : T0 = {t0}, {trames} trames/s, validité {validite_s} s");
+    for i in 1..=duree_s {
+        for (decalage, contenu) in calendrier.creneaux(i) {
+            let t = t0 + u64::from(i) * DUREE_INTERVALLE_MS + decalage;
+            attendre(t);
+            let position = trajectoire.position((t - t0) as f64 / 1000.0);
+            let (m, n) = paquet_du_creneau(
+                contenu,
+                &cle,
+                horodatage_f3411(t),
+                validite_s,
+                &position,
+                &link,
+            );
+            antenne
+                .emettre(&paquet(&m[..n]))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn usurpateur(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     let duree_s: u64 = o.nombre("duree-s", 60)?;
     let trames: u64 = o.nombre("trames", 4)?;
@@ -242,6 +282,7 @@ fn principal() -> Result<(), String> {
     };
     match mode.as_str() {
         "legitime" => legitime(&o, &mut antenne)?,
+        "drip" => drip(&o, &mut antenne)?,
         "usurpateur" => usurpateur(&o, &mut antenne)?,
         "rejeu" | "falsification" => ecoute(&o, &mut antenne, &mode)?,
         "faux-fragments" => faux_fragments(&o, &mut antenne)?,

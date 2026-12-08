@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use rid_auth::detecteur::Signal;
+use rid_drip::detecteur::{RaisonDrip, SignalDrip};
 use tesla_rid::recepteur::Raison;
 
 /// Une adresse MAC.
@@ -38,6 +39,25 @@ pub fn nom(signal: &Signal) -> String {
         Signal::Rejete { raison, .. } => format!("rejete_{}", nom_raison(*raison)),
         Signal::AlarmeHorloge { .. } => "alarme_horloge".into(),
         Signal::Malforme => "malforme".into(),
+    }
+}
+
+/// Le nom d'un signal DRIP dans le bilan (les noms communs avec TESLA sont les mêmes).
+pub fn nom_drip(signal: &SignalDrip) -> String {
+    match signal {
+        SignalDrip::LinkVerifie => "link_verifie".into(),
+        SignalDrip::LinkRefuse(e) => format!("link_refuse_{e:?}").to_lowercase(),
+        SignalDrip::LinkHorsFenetre => "link_hors_fenetre".into(),
+        SignalDrip::SansCle => "sans_cle".into(),
+        SignalDrip::NonAuthentifie { .. } => "non_authentifie".into(),
+        SignalDrip::AutreIdentifiant { .. } => "autre_identifiant".into(),
+        SignalDrip::Authentifie { .. } => "authentifie".into(),
+        SignalDrip::Rejete(r) => match r {
+            RaisonDrip::Signature => "rejete_signature".into(),
+            RaisonDrip::HorsFenetre => "rejete_hors_fenetre".into(),
+            RaisonDrip::Format => "rejete_format".into(),
+        },
+        SignalDrip::Malforme => "malforme".into(),
     }
 }
 
@@ -93,6 +113,26 @@ impl Bilan {
                 self.ancrage_ms.get_or_insert(t_ms);
             }
             Signal::Authentifie { .. } => {
+                self.premiere_authentification_ms.get_or_insert(t_ms);
+            }
+            _ => {}
+        }
+    }
+
+    /// Note un signal DRIP. Le Link vérifié tient lieu d'ancrage : c'est l'instant où le
+    /// détecteur peut commencer à vérifier.
+    pub fn noter_drip(&mut self, t_ms: u64, source: Adresse, signal: &SignalDrip) {
+        *self
+            .comptes
+            .entry(source)
+            .or_default()
+            .entry(nom_drip(signal))
+            .or_default() += 1;
+        match signal {
+            SignalDrip::LinkVerifie => {
+                self.ancrage_ms.get_or_insert(t_ms);
+            }
+            SignalDrip::Authentifie { .. } => {
                 self.premiere_authentification_ms.get_or_insert(t_ms);
             }
             _ => {}

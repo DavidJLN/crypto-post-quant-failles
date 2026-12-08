@@ -1,7 +1,8 @@
 #!/bin/bash
 # Campagnes de mesure de l'étape 2.3c.4, sur le banc préparé par preparer.sh (sans sudo).
 #
-#     bash phase2-remoteid/banc/campagnes.sh [amorcage] [octets] [deni]   (défaut : les trois)
+#     bash phase2-remoteid/banc/campagnes.sh [amorcage] [octets] [deni] [comparaison]
+#     (défaut : les trois premières ; comparaison = étape 2.4, TESLA contre DRIP)
 #
 # Radios : wlan0 drone, wlan1 détecteur, wlan2 attaquant. Résultats CSV dans
 # ~/banc-rid/mesures/ ; journaux de chaque essai dans ~/banc-rid/mesures/journaux/.
@@ -12,6 +13,8 @@
 # 2. octets   : octets 802.11 émis par seconde, drone authentifié (plusieurs n) contre un drone
 #    Remote ID ordinaire (même cadence, sans authentification).
 # 3. deni     : déni de service par faux fragments, à plusieurs cadences d'attaque (2.3c.4 à 2.3c.6).
+# 4. comparaison : TESLA (mode legitime) contre DRIP (mode drip, RFC 9575), mêmes radios, même
+#    trajectoire : amorçage, octets émis, et attaques (usurpation, falsification, rejeu).
 set -uo pipefail
 
 B=~/banc-rid
@@ -90,6 +93,91 @@ deni() {
       refus=$(grep -E 'ancrage_refuse' "$log" | awk '{s += $NF} END {print s + 0}')
       authentifies=$(grep -E ' authentifie ' "$log" | awk '{s += $NF} END {print s + 0}')
       echo "$a,$e,$faux,$(delai 'ancrage vérifié après' "$log"),$refus,$authentifies" | tee -a "$f"
+    done
+  done
+}
+
+# Un drone de schéma $1 (tesla ou drip) en tâche de fond ; les autres arguments lui sont passés.
+drone_de() {
+  local schema=$1; shift
+  if [ "$schema" = tesla ]; then
+    drone "$@"
+  else
+    "$B/emetteur" --mode drip --interface wlan0 "$@" > "$J/drone.log" 2>&1 &
+    sleep 0.2
+  fi
+}
+
+# Le détecteur du schéma $1 ; les autres arguments lui sont passés.
+detecteur_de() {
+  local schema=$1; shift
+  if [ "$schema" = tesla ]; then
+    "$B/detecteur" --interface wlan1 --cle-publique "$CLE" "$@"
+  else
+    "$B/detecteur" --drip --interface wlan1 "$@"
+  fi
+}
+
+# Compte du signal $2 pour la source $1 dans le bilan $3.
+compte() { awk -v s="$1" -v n="$2" '$1 == s && $2 == n {print $3; f=1} END {if (!f) print 0}' "$3"; }
+
+comparaison() {
+  local drone_mac=02:00:00:00:00:00 attaquant_mac=02:00:00:00:02:00
+
+  local f=$M/comparaison-amorcage.csv
+  echo "schema,n,essai,attente_ms,cle_ms,premiere_ms" > "$f"
+  for schema in tesla drip; do
+    for n in 2 4; do
+      # Cycle de ce qu'il faut recevoir avant de vérifier : l'ancrage (18 fragments) pour TESLA,
+      # un Link (une trame) pour DRIP.
+      local cycle=1
+      [ "$schema" = tesla ] && cycle=$(( (18 + n - 2) / (n - 1) ))
+      for e in $(seq 1 "$ESSAIS"); do
+        local attente=$(( RANDOM % (cycle * 1000) ))
+        local ecoute=$(( cycle + 6 ))
+        drone_de "$schema" --trames "$n" --duree-s $(( attente / 1000 + ecoute + 2 ))
+        sleep "$(printf '%d.%03d' $((attente / 1000)) $((attente % 1000)))"
+        local log=$J/comparaison-$schema-n$n-e$e.log
+        detecteur_de "$schema" --duree-s "$ecoute" > "$log" 2>&1
+        wait
+        echo "$schema,$n,$e,$attente,$(delai 'ancrage vérifié après' "$log"),$(delai 'position authentifiée après' "$log")" | tee -a "$f"
+      done
+    done
+  done
+
+  f=$M/comparaison-octets.csv
+  echo "schema,n,duree_s,trames,octets" > "$f"
+  for n in 2 4; do
+    local d=20
+    drone_de tesla --trames "$n" --duree-s "$d"; wait
+    sed -n "s/^legitime : \([0-9]*\) trames émises, \([0-9]*\) octets.*/tesla,$n,$d,\1,\2/p" "$J/drone.log" | tee -a "$f"
+    drone_de drip --trames "$n" --duree-s "$d"; wait
+    sed -n "s/^drip : \([0-9]*\) trames émises, \([0-9]*\) octets.*/drip,$n,$d,\1,\2/p" "$J/drone.log" | tee -a "$f"
+  done
+
+  # Chaque schéma à sa cadence de référence : TESLA à 4 trames/s (2.3c), DRIP à 2 (RFC 9575).
+  f=$M/comparaison-attaques.csv
+  echo "schema,attaque,essai,drone_authentifies,attaquant_authentifies,attaquant_refus,attaquant_non_authentifies" > "$f"
+  for schema in tesla drip; do
+    local n=4
+    [ "$schema" = drip ] && n=2
+    for a in ${ATTAQUES:-usurpateur falsification rejeu:3000 rejeu:60000}; do
+      local mode=${a%%:*} retard=${a#*:} d=40
+      [ "$a" = rejeu:60000 ] && d=100
+      for e in 1 2; do
+        drone_de "$schema" --trames "$n" --duree-s "$d"
+        local log=$J/attaque-$schema-${a/:/-}-e$e.log
+        detecteur_de "$schema" --duree-s $(( d + 2 )) > "$log" 2>&1 &
+        case $mode in
+          usurpateur) "$B/emetteur" --mode usurpateur --interface wlan2 --duree-s "$d" > "$J/attaquant.log" 2>&1 ;;
+          falsification) "$B/emetteur" --mode falsification --interface wlan2 --duree-s "$d" > "$J/attaquant.log" 2>&1 ;;
+          rejeu) "$B/emetteur" --mode rejeu --retard-ms "$retard" --interface wlan2 --duree-s "$d" > "$J/attaquant.log" 2>&1 ;;
+        esac
+        wait
+        local refus
+        refus=$(awk -v s="$attaquant_mac" '$1 == s && $2 ~ /^rejete_/ {t += $3} END {print t + 0}' "$log")
+        echo "$schema,$a,$e,$(compte $drone_mac authentifie "$log"),$(compte $attaquant_mac authentifie "$log"),$refus,$(compte $attaquant_mac non_authentifie "$log")" | tee -a "$f"
+      done
     done
   done
 }

@@ -19,6 +19,9 @@ publish = false
 tesla-rid = { path = "../tesla-rid" }
 rid-trames = { path = "../rid-trames" }
 rid-auth = { path = "../rid-auth" }
+rid-drip = { path = "../rid-drip" }
+# « fast » : tables précalculées, le meilleur cas de DRIP pour la mesure des coûts (couts).
+ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
 ml-dsa = { version = "=0.1.0-rc.3", default-features = false }
 # Socket brut AF_PACKET (Linux) : il n'existe pas d'API sûre dans la bibliothèque standard.
 libc = "0.2"

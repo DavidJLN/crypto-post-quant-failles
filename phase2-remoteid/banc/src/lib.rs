@@ -6,6 +6,7 @@ pub mod attaque;
 pub mod bilan;
 pub mod calendrier;
 pub mod cles;
+pub mod drip;
 pub mod options;
 pub mod radio;
 pub mod trajectoire;
