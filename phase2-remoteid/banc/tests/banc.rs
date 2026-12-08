@@ -172,6 +172,74 @@ fn faux_ancrage_recolle_puis_refuse() {
     assert!(!det.ancrage_recu());
 }
 
+#[test]
+fn attaque_nourrie_une_tete_puis_16_de_ses_morceaux_jamais_le_dernier() {
+    use banc::attaque::fragment_nourri;
+    // Faux ancrage n° 0 : tête (0) puis morceaux 1 à 16 ; puis faux ancrage n° 1, etc.
+    let attendu: Vec<(u64, usize)> = (0..2)
+        .flat_map(|a| (0..NOMBRE_FRAGMENTS - 1).map(move |k| (a, k)))
+        .collect();
+    let obtenu: Vec<_> = (0..2 * (NOMBRE_FRAGMENTS as u64 - 1))
+        .map(fragment_nourri)
+        .collect();
+    assert_eq!(obtenu, attendu);
+    // Le morceau n° 17 n'est jamais émis : aucune fausse tête n'est complétée, donc aucune
+    // n'est vérifiée puis retirée par le détecteur.
+    assert!((0..1000).all(|s| fragment_nourri(s).1 < NOMBRE_FRAGMENTS - 1));
+}
+
+#[test]
+fn faux_fragments_selon_le_mode() {
+    use banc::attaque::FauxFragments;
+    let g = 1000;
+    // Sans option : un seul faux ancrage, fragments 0 à 17 à tour de rôle.
+    let coherent: Vec<_> = (0..20)
+        .map(|s| FauxFragments::Coherent.trame(g, s))
+        .collect();
+    assert!(coherent.iter().all(|&(graine, _)| graine == g));
+    let numeros: Vec<_> = coherent.iter().map(|&(_, k)| k).collect();
+    let attendus: Vec<_> = (0..20).map(|s| s % NOMBRE_FRAGMENTS).collect();
+    assert_eq!(numeros, attendus);
+    // --varie : un faux ancrage différent à chaque trame, mêmes numéros.
+    let varie: Vec<_> = (0..100).map(|s| FauxFragments::Varie.trame(g, s)).collect();
+    let mut graines: Vec<_> = varie.iter().map(|&(graine, _)| graine).collect();
+    graines.sort();
+    graines.dedup();
+    assert_eq!(graines.len(), 100);
+    assert!(
+        varie
+            .iter()
+            .enumerate()
+            .all(|(s, &(_, k))| k == s % NOMBRE_FRAGMENTS)
+    );
+    // --nourries : la graine change avec chaque tête (n° 0), et le n° 17 n'est jamais émis.
+    let nourries: Vec<_> = (0..100)
+        .map(|s| FauxFragments::Nourries.trame(g, s))
+        .collect();
+    for paire in nourries.windows(2) {
+        let [(g1, _), (g2, k2)] = paire else {
+            unreachable!()
+        };
+        assert_eq!(g1 != g2, *k2 == 0);
+    }
+    assert!(nourries.iter().all(|&(_, k)| k < NOMBRE_FRAGMENTS - 1));
+}
+
+#[test]
+fn faux_fragments_options_exclusives() {
+    use banc::attaque::FauxFragments;
+    assert_eq!(
+        FauxFragments::depuis(false, false),
+        Ok(FauxFragments::Coherent)
+    );
+    assert_eq!(FauxFragments::depuis(true, false), Ok(FauxFragments::Varie));
+    assert_eq!(
+        FauxFragments::depuis(false, true),
+        Ok(FauxFragments::Nourries)
+    );
+    assert!(FauxFragments::depuis(true, true).is_err());
+}
+
 // --- Clés ---
 
 #[test]

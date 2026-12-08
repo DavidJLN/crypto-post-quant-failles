@@ -11,7 +11,7 @@
 #    cycle des fragments d'ancrage, comme un détecteur qui arrive en plein vol.
 # 2. octets   : octets 802.11 émis par seconde, drone authentifié (plusieurs n) contre un drone
 #    Remote ID ordinaire (même cadence, sans authentification).
-# 3. deni     : déni de service par faux fragments, à plusieurs cadences d'attaque.
+# 3. deni     : déni de service par faux fragments, à plusieurs cadences d'attaque (2.3c.4 à 2.3c.6).
 set -uo pipefail
 
 B=~/banc-rid
@@ -65,15 +65,17 @@ octets() {
   done
 }
 
-# Attaques testées : « période en ms » ou « période:varie » (morceaux tous différents, pour
-# saturer la réserve). 0 = sans attaque. Liste modifiable par la variable DENI.
+# Attaques testées : « période en ms », « période:varie » (morceaux tous différents, pour
+# saturer la réserve) ou « période:nourries » (fausses têtes suivies de 16 de leurs morceaux,
+# contre la protection des morceaux attendus, 2.3c.6). 0 = sans attaque. Liste modifiable par la
+# variable DENI.
 deni() {
   local f=$M/deni.csv
   local d=40
   echo "attaque,essai,faux_emis,ancrage_ms,refus,authentifies" > "$f"
-  for a in ${DENI:-0 5000 2000 1000 250 250:varie 100:varie 50:varie 20:varie}; do
+  for a in ${DENI:-0 5000 2000 1000 250 250:varie 100:varie 50:varie 20:varie 250:nourries 100:nourries 50:nourries 20:nourries}; do
     local p=${a%%:*} option=
-    [ "$a" != "$p" ] && option=--varie
+    [ "$a" != "$p" ] && option=--${a#*:}
     for e in 1 2; do
       drone --trames 4 --duree-s "$d"
       local log=$J/deni-${a/:/-}-e$e.log

@@ -7,6 +7,7 @@
 //! emetteur --mode rejeu         --interface wlan2 [--duree-s 60] [--retard-ms 3000]
 //! emetteur --mode falsification --interface wlan2 [--duree-s 60] [--decalage 10000]
 //! emetteur --mode faux-fragments --interface wlan2 [--duree-s 60] [--periode-ms 1000]
+//!                               [--varie | --nourries]
 //! ```
 //!
 //! - **legitime** : TESLA + ancrage ML-DSA, selon le calendrier (1 bloc + n − 1 fragments par
@@ -16,7 +17,9 @@
 //!   ordinaire, pour mesurer ce que l'authentification ajoute.
 //! - **faux-fragments** : toutes les `periode-ms`, un fragment d'un faux ancrage (n° 0, 1, …,
 //!   17, 0…) : déni de service contre l'amorçage. La fausse tête (n° 0) est cohérente avec les
-//!   faux morceaux : c'est l'attaque la plus forte contre la parade de la tête d'empreintes.
+//!   faux morceaux. `--varie` : un nouveau faux ancrage à chaque trame (morceaux tous
+//!   différents, pour saturer la réserve). `--nourries` : de fausses têtes suivies de 16 de leurs
+//!   morceaux, jamais le 17e (contre la protection des morceaux attendus, 2.3c.6).
 //! - **rejeu** : écoute les beacons Remote ID des autres et les réémet `retard-ms` plus tard.
 //! - **falsification** : écoute, déplace le drone (latitude + `decalage` × 1e-7 °) et réémet
 //!   aussitôt, étiquette d'origine recopiée.
@@ -28,14 +31,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use banc::attaque::{Rejoueur, falsifier, faux_ancrage};
+use banc::attaque::{FauxFragments, Rejoueur, falsifier, faux_ancrage};
 use banc::calendrier::{Calendrier, Contenu};
 use banc::cles::{ecrire_cle_publique, paire};
 use banc::options::Options;
 use banc::radio::{Radio, adresse_mac};
 use banc::trajectoire::Trajectoire;
 use banc::{beacon, horodatage_f3411, maintenant_ms};
-use rid_auth::NOMBRE_FRAGMENTS;
+
 use rid_auth::emission::{Trame, ancrage_en_octets, trame_bloc, trame_fragment};
 use rid_trames::beacon::extraire;
 use rid_trames::message::BasicId;
@@ -165,23 +168,26 @@ fn usurpateur(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     Ok(())
 }
 
-/// Déni de service : un faux fragment toutes les `periode-ms`, numéros 0 à 16 à tour de rôle.
+/// Déni de service : un faux fragment toutes les `periode-ms`, numéros 0 à 17 à tour de rôle
+/// (0 à 16 avec `--nourries`).
 fn faux_fragments(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
     let duree_s: u64 = o.nombre("duree-s", 60)?;
     let periode_ms: u64 = o.nombre::<u64>("periode-ms", 1000)?.max(1);
-    // --varie : un nouveau faux ancrage à chaque trame, donc des morceaux tous différents, pour
-    // tenter de saturer la réserve du détecteur. Sans : un seul faux ancrage, cohérent.
-    let varie = o.drapeau("varie");
-    let mut faux = faux_ancrage(maintenant_ms());
+    // Le mode (voir `FauxFragments`) dit, pour chaque trame, quel faux ancrage et quel fragment.
+    let mode = FauxFragments::depuis(o.drapeau("varie"), o.drapeau("nourries"))?;
     let debut = maintenant_ms();
+    let (mut graine_courante, _) = mode.trame(debut, 0);
+    let mut faux = faux_ancrage(graine_courante);
     let trajectoire = Trajectoire::paris();
-    let mut k = 0;
+    let mut s = 0;
     let mut t = debut;
     while t < debut + duree_s * 1000 {
         t += periode_ms;
         attendre(t);
-        if varie {
-            faux = faux_ancrage(t ^ ((k as u64) << 48));
+        let (graine, k) = mode.trame(debut, s);
+        if graine != graine_courante {
+            graine_courante = graine;
+            faux = faux_ancrage(graine);
         }
         let position = trajectoire.position((t - debut) as f64 / 1000.0);
         let trame = trame_fragment(&basic_id(), &position, &faux, k, horodatage_f3411(t))
@@ -189,7 +195,7 @@ fn faux_fragments(o: &Options, antenne: &mut Antenne) -> Result<(), String> {
         antenne
             .emettre(&paquet(trame.messages()))
             .map_err(|e| e.to_string())?;
-        k = (k + 1) % NOMBRE_FRAGMENTS;
+        s += 1;
     }
     Ok(())
 }

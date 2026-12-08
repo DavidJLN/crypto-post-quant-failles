@@ -211,10 +211,11 @@ rust-crypto/
     ├── rid-trames/           étape 2.3c : trames F3411 + beacon Wi-Fi (no_std), 24 tests
     │   └── oracle/           tests seulement : opendroneid-core-c (C) compilée et appelée par FFI
     ├── rid-auth/             étape 2.3c.2 : TESLA dans les trames (blocs, ancrage en 18 fragments
-    │                         dont une tête d'empreintes, détecteur), 15 tests
+    │                         dont une tête d'empreintes, détecteur ; 2.3c.6 : morceaux attendus
+    │                         protégés), 17 tests
     ├── banc/                 étape 2.3c.3 : émetteur (légitime, usurpateur, rejeu, falsification) et
     │                         détecteur sur radios mac80211_hwsim, `preparer.sh`, `campagnes.sh`
-    │                         (2.3c.4 : faux-fragments, mesures), 11 tests
+    │                         (2.3c.4 : faux-fragments, mesures ; 2.3c.6 : `--nourries`), 14 tests
     └── simulateur/           étape 2.2 : vols simulés (pertes, horloge, attaquants), `--demo`
 ```
 
@@ -1063,7 +1064,7 @@ qui résiste aux ordinateurs quantiques, tient dans le format radio existant et 
 microcontrôleur. Piste retenue : **TESLA** (des MAC dont la clé est révélée après coup), **ancré**
 par une seule signature **ML-DSA** par vol.
 
-> **Statut : étape 2.3 en cours.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
+> **Statut : étape 2.3 terminée, 2.4 à venir.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
 > bibliothèque `tesla-rid` et simulateur de vol ([`RESULTATS-2.2.md`](phase2-remoteid/RESULTATS-2.2.md)) ;
 > alarme d'horloge, points de reprise et temps constant prouvé par binsec
 > ([`RESULTATS-2.3.md`](phase2-remoteid/RESULTATS-2.3.md)). Banc virtuel en service : sur de vraies
@@ -1074,7 +1075,10 @@ par une seule signature **ML-DSA** par vol.
 > 2 s bloquait l'amorçage**, attaque créée par la taille des signatures post-quantiques. Parade
 > (2.3c.5) : une tête d'empreintes des fragments ; l'attaque ne marche plus, il faut désormais
 > plus de 8 faux fragments distincts par seconde (plus que le drone n'émet) pour saturer la
-> mémoire du détecteur ; coût : +5 % d'amorçage. Reste : 2.4.
+> mémoire du détecteur ; coût : +5 % d'amorçage. Puis (2.3c.6) la réserve protège les morceaux
+> qu'une tête attend : des faux morceaux au hasard ne gênent plus rien, même à 50 par seconde ;
+> seul un attaquant qui fabrique de fausses têtes cohérentes, à plus de 8 trames/s, bloque
+> encore l'amorçage ; coût nul. Reste : 2.4.
 
 ### Le problème
 
@@ -1223,7 +1227,7 @@ de vraies trames mais sans aucune onde émise.
 |---|---|:-:|
 | 2.1 | Lire les sources : `opendroneid-core-c` (format F3411), RFC 4082 (TESLA), RFC 9575 (DRIP), documentation OSNMA, arrêté français du 27 décembre 2019. Tailles et cadences confirmées ; textes FAA et UE, et F3411 elle-même, non lus ([résultats](phase2-remoteid/RESULTATS-2.1.md)) | ✅ |
 | 2.2 | Bibliothèque Rust `no_std` `tesla-rid` (47 tests, compile pour RISC-V et ARM Cortex-M) et simulateur de vol (12 tests) : 0 faux message accepté avec une horloge correcte ; horloge en retard de 3 s → attaque réussie mais détectable ([résultats](phase2-remoteid/RESULTATS-2.2.md)) | ✅ |
-| 2.3 | a) alarme d'horloge (une vraie clé « en avance » prouve que l'horloge retarde : 0 faux accepté au lieu de 3 600, sauf si l'attaquant brouille aussi le drone) et points de reprise (démo 242 s → 4,5 s) ✅ ; b) temps constant (cargo-checkct) : émetteur (graine → bloc) et comparaisons du récepteur `secure` sur ARM et x86, témoin `insecure` ✅ ; c) banc virtuel (`mac80211_hwsim`) : émetteur C (`opendroneid-core-c` + `tesla-rid` par FFI) avec 4 modes, détecteur Rust ([résultats](phase2-remoteid/RESULTATS-2.3.md)) | ⏳ |
+| 2.3 | a) alarme d'horloge (une vraie clé « en avance » prouve que l'horloge retarde : 0 faux accepté au lieu de 3 600, sauf si l'attaquant brouille aussi le drone) et points de reprise (démo 242 s → 4,5 s) ✅ ; b) temps constant (cargo-checkct) : émetteur (graine → bloc) et comparaisons du récepteur `secure` sur ARM et x86, témoin `insecure` ✅ ; c) banc virtuel (`mac80211_hwsim`) : émetteur Rust avec 5 modes (le C par FFI attendra une carte), détecteur Rust, mesures, déni de service par faux fragments et ses parades (tête d'empreintes, morceaux attendus protégés) ✅ ([résultats](phase2-remoteid/RESULTATS-2.3.md)) | ✅ |
 | 2.4 | Mesures sur le banc, comparaison avec DRIP, rédaction ; en option, preuve formelle du protocole (Tamarin) et brouillon de format « Frame » DRIP | ⏳ |
 
 ---

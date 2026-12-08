@@ -390,6 +390,73 @@ fn une_tete_qui_a_des_morceaux_n_est_pas_evincee_par_des_tetes_vides() {
     assert_eq!(vus, [Vu::AncrageComplet(T0 + 200 + 11)]);
 }
 
+/// `nombre` faux morceaux tous différents (numéros 1 à 17 à tour de rôle, chacun tiré d'un autre
+/// faux ancrage) : ils ne correspondent à aucune tête. C'est l'attaque `--varie` du banc.
+fn morceaux_au_hasard(nombre: u16, t: u64) -> Vec<(u64, Vec<u8>)> {
+    (0..nombre)
+        .map(|g| {
+            let mut a = faux_ancrage();
+            let n = 1 + usize::from(g) % FRAGMENTS_DONNEES;
+            // Le morceau n porte les octets (n − 1) × 152 et suivants : on y écrit g.
+            let debut = (n - 1) * TAILLE_FRAGMENT;
+            a[debut..debut + 2].copy_from_slice(&g.to_le_bytes());
+            let f = trame_fragment(&basic_id(), &position(1), &a, n, 0).unwrap();
+            (t + u64::from(g), paquet(f.messages()))
+        })
+        .collect()
+}
+
+#[test]
+fn des_morceaux_au_hasard_ne_chassent_pas_ceux_d_une_tete() {
+    // La vraie tête et ses 5 premiers morceaux, puis 100 faux morceaux tous différents (plus que
+    // la réserve), puis les 12 morceaux restants. La réserve, pleine, évince d'abord les morceaux
+    // qui ne correspondent à aucune tête : les 5 vrais restent, l'ancrage passe dès le 17e.
+    let d = drone(1);
+    let mut trames = fragments(&d.ancrage, &[0, 1, 2, 3, 4, 5], T0);
+    trames.extend(morceaux_au_hasard(100, T0 + 100));
+    trames.extend(fragments(
+        &d.ancrage,
+        &(6..=FRAGMENTS_DONNEES).collect::<Vec<_>>(),
+        T0 + 300,
+    ));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    let vus = recevoir(&mut det, &trames);
+    assert_eq!(vus, [Vu::AncrageComplet(T0 + 300 + 11)]);
+}
+
+/// Le faux ancrage n° g : tous ses morceaux diffèrent de ceux des autres numéros.
+fn faux_ancrage_numero(g: u8) -> [u8; TAILLE_ANCRAGE] {
+    core::array::from_fn(|i| ((i * 7 + 3) as u8).wrapping_add(g))
+}
+
+#[test]
+fn limite_des_fausses_tetes_nourries_chassent_encore_les_vrais_morceaux() {
+    // Limite connue : un attaquant qui envoie 7 fausses têtes ET 10 de leurs morceaux chacune
+    // rend ses morceaux « attendus » eux aussi. La réserve, pleine de morceaux attendus, évince
+    // alors le plus ancien : les 5 vrais. Le cycle est perdu ; l'attaque ne marche que si
+    // l'attaquant émet plus que le drone (70 morceaux et 7 têtes ici, contre 18 fragments).
+    let d = drone(1);
+    let mut trames = fragments(&d.ancrage, &[0, 1, 2, 3, 4, 5], T0);
+    for g in 0..7u8 {
+        let t = T0 + 100 + 20 * u64::from(g);
+        trames.extend(fragments(
+            &faux_ancrage_numero(g),
+            &(0..=10).collect::<Vec<_>>(),
+            t,
+        ));
+    }
+    trames.extend(fragments(
+        &d.ancrage,
+        &(6..=FRAGMENTS_DONNEES).collect::<Vec<_>>(),
+        T0 + 300,
+    ));
+    let mut det = Detecteur::<CAP>::nouveau(d.cle_publique.clone(), 50);
+    assert_eq!(recevoir(&mut det, &trames), []);
+    // L'attaque s'arrête : le cycle suivant du drone passe (sa tête est restée candidate).
+    let suite = fragments(&d.ancrage, &(1..=5).collect::<Vec<_>>(), T0 + 400);
+    assert_eq!(recevoir(&mut det, &suite), [Vu::AncrageComplet(T0 + 404)]);
+}
+
 #[test]
 fn ancrage_signe_par_une_autre_cle_refuse() {
     let vrai = drone(1);

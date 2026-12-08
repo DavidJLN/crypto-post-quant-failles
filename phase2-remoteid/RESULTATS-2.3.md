@@ -6,7 +6,7 @@
 |---|---|---|
 | 2.3a | Deux améliorations de `tesla-rid` tirées du simulateur : alarme d'horloge, points de reprise | ✅ |
 | 2.3b | Temps constant de l'émetteur et du récepteur sur la cible (cargo-checkct : ARM, RISC-V, x86) | ✅ |
-| 2.3c | Banc virtuel : trames Wi-Fi réelles sur radios simulées (`mac80211_hwsim`) | en cours |
+| 2.3c | Banc virtuel : trames Wi-Fi réelles sur radios simulées (`mac80211_hwsim`) | ✅ |
 
 Comme toujours, les tests ont été écrits d'abord : ils ont échoué à la compilation (méthodes
 `alarme`, `pas_de_reprise`, `alarme_ms`, variante `HorlogeSuspecte` absentes), puis ont
@@ -590,11 +590,13 @@ Ce que disent ces chiffres :
   désormais parler plus fort que le drone : on se rapproche du brouillage. Et ce seuil croît
   linéairement avec la réserve : 640 places (100 Ko, rien pour un téléphone) le porteraient à
   environ 100 trames/s.
-- **Une amélioration possible, non faite.** À l'éviction, garder en priorité les morceaux qui
-  correspondent à une tête candidate. Des morceaux au hasard ne correspondent à aucune tête :
-  ils ne chasseraient plus que d'autres morceaux au hasard, et la vraie tête recollerait ses
-  morceaux en au plus deux cycles. L'attaquant devrait alors entretenir de fausses têtes
-  partiellement nourries, ce qui coûte bien plus cher. À tester avec la même campagne.
+- **Une amélioration possible** (faite en 2.3c.6). À l'éviction, garder en priorité les
+  morceaux qui correspondent à une tête candidate. Des morceaux au hasard ne correspondent à
+  aucune tête : ils ne chasseraient plus que d'autres morceaux au hasard, et la vraie tête
+  recollerait ses morceaux en au plus deux cycles. ~~L'attaquant devrait alors entretenir de
+  fausses têtes partiellement nourries, ce qui coûte bien plus cher.~~ **Corrigé par la mesure
+  (2.3c.6)** : les fausses têtes nourries coûtent à peine plus cher, le seuil reste vers
+  8 trames/s.
 
 **Coût de la parade sur l'amorçage** (5 essais par valeur de n, détecteur démarré au hasard
 dans le cycle) : un fragment de plus par cycle, soit 18/17 = +6 % prévu.
@@ -617,11 +619,92 @@ grande que l'écart. En octets, la tête ajoute une trame de 284 octets par cycl
 Les mesures d'avant la parade ont été gardées hors du dépôt, dans
 `~/banc-rid/mesures/*-avant-tete.csv`.
 
+### 2.3c.6 Protéger les morceaux attendus
+
+Fait le 8 décembre 2026, sur le Mac (bibliothèque) et la machine virtuelle Lima (banc), voir
+le README §4.
+
+**La règle** (`rid_auth::detecteur`) : quand la réserve est pleine, le morceau qui sort est le
+moins récemment vu parmi ceux qu'**aucune tête candidate n'attend**. Un morceau est « attendu »
+si une tête candidate annonce son empreinte à son numéro. S'ils sont tous attendus, on revient
+à la règle d'avant : le moins récemment vu de tous. Coût : à chaque éviction, 64 morceaux
+comparés aux 8 têtes, soit 512 comparaisons d'empreintes de 8 octets.
+
+**Tests d'abord** :
+- `des_morceaux_au_hasard_ne_chassent_pas_ceux_d_une_tete` (rid-auth) : la vraie tête et
+  5 morceaux, puis 100 faux morceaux tous différents, puis les 12 morceaux restants. Il a
+  **échoué** avant la règle (aucun ancrage : les 5 vrais avaient été chassés), puis passé.
+- `attaque_nourrie_une_tete_puis_16_de_ses_morceaux_jamais_le_dernier`,
+  `faux_fragments_selon_le_mode`, `faux_fragments_options_exclusives` (banc) : la nouvelle
+  attaque de l'émetteur (`--nourries`) et le choix du mode, sortis du binaire dans
+  `banc::attaque` pour être testés. Ils ont **échoué** à la compilation (`fragment_nourri`,
+  `FauxFragments` absents), puis passé.
+- `limite_des_fausses_tetes_nourries_chassent_encore_les_vrais_morceaux` (rid-auth) : écrit
+  **après** la règle, pour fixer ce qu'elle ne couvre pas. Il ne pouvait pas échouer d'abord : la
+  limite existait avant et existe encore. 7 fausses têtes et 10 morceaux de chacune chassent les
+  5 vrais morceaux ; le cycle suivant du drone passe.
+
+**La nouvelle attaque, `--nourries`** : l'attaquant envoie une fausse tête, puis 16 de ses
+morceaux, jamais le 17e (une tête complète serait vérifiée, refusée et retirée), puis un autre
+faux ancrage, et ainsi de suite. Ses morceaux sont tous attendus, donc protégés comme les vrais.
+
+**Déni de service** (drone à n = 4, 40 s, 2 essais par ligne ; les mêmes faux fragments que
+2.3c.4 et 2.3c.5) :
+
+| attaque | faux fragments/s | avant (2.3c.5) : ancrage | après (2.3c.6) : ancrage | positions authentifiées |
+|---|---|---|---|---|
+| sans attaque | 0 | 6,1 à 6,2 s | 6,3 à 6,5 s | 32 |
+| un faux ancrage cohérent, 5 000 à 250 ms | 0,2 à 4 | 5,9 à 6,8 s | 6,0 à 6,8 s | 32 |
+| `varie` 250 ms | 4 | 6,0 à 6,1 s | 6,1 à 6,2 s | 32 |
+| `varie` 100 ms | 10 | **jamais** / 40,7 s (0 position) | 5,9 à 6,8 s | 32 |
+| `varie` 50 ms | 20 | **jamais** | 6,6 à 6,7 s | 32 |
+| `varie` 20 ms | 50 | **jamais** | 5,8 à 6,4 s | 32 |
+| `nourries` 250 ms | 4 | — | 6,0 à 6,7 s | 32 |
+| `nourries` 100 ms | 10 | — | **jamais** | 0 |
+| `nourries` 50 et 20 ms | 20 et 50 | — | **jamais** | 0 |
+
+Ce que disent ces chiffres :
+- **Les morceaux au hasard ne gênent plus rien.** À 50 faux fragments par seconde, 12 fois le
+  débit du drone, l'ancrage arrive comme sans attaque. Les faux morceaux ne chassent plus que
+  d'autres faux morceaux.
+- **Les fausses têtes nourries retrouvent le seuil d'avant.** Leurs morceaux sont protégés comme
+  les vrais, et la réserve, pleine de morceaux attendus, revient à « le plus ancien sort ». Le
+  calcul de 2.3c.5 s'applique de nouveau : r > 64/6 − 3 ≈ 8 trames/s ; sans effet à 4/s, bloqué
+  à 10/s. La prédiction de 2.3c.5 (« bien plus cher ») était fausse : une fausse tête de plus
+  toutes les 16 trames ne coûte que 6 % de trames en plus.
+- **Ce que la règle apporte quand même** : l'attaquant doit fabriquer des ancrages cohérents (tête
+  et morceaux), et non plus envoyer n'importe quoi. Un brouillage aveugle ou un émetteur bogué ne
+  bloque plus l'amorçage. Contre un attaquant qui connaît le format, la parade reste la taille
+  de la réserve (le seuil croît linéairement avec elle, §2.3c.5).
+- **Une piste, non faite** : limiter la place qu'une tête peut occuper dans la réserve, ou
+  évincer d'abord les morceaux des têtes les moins récemment rafraîchies. Le drone répète sa
+  vraie tête à chaque cycle ; un attaquant qui veut garder ses têtes en vie doit les répéter
+  aussi, ce qui multiplie ses trames par le nombre de têtes qu'il entretient.
+
+**Coût sur l'amorçage** (5 essais par valeur de n, comme en 2.3c.5) : aucun. Sans attaque, la
+réserve n'est jamais pleine, donc la règle ne s'applique pas.
+
+| n (trames/s) | ancrage, 2.3c.5 → 2.3c.6 | 1re position authentifiée, 2.3c.5 → 2.3c.6 |
+|---|---|---|
+| 2 | 17,4 → 17,7 s | 19,9 → 20,2 s |
+| 3 | 8,8 → 8,8 s | 11,3 → 11,3 s |
+| 4 | 5,8 → 5,9 s | 8,3 → 8,3 s |
+| 6 | 3,5 → 3,5 s | 5,9 → 6,0 s |
+| 10 | 1,9 → 1,9 s | 4,3 → 4,6 s |
+| 18 | 1,2 → 1,2 s | 4,0 → 3,9 s |
+
+**Reproduire** : `bash phase2-remoteid/banc/campagnes.sh deni amorcage` (après `preparer.sh`, dans
+la machine virtuelle). La campagne complète a tourné avec un émetteur dont le choix des faux
+fragments était encore écrit dans le binaire ; après sa sortie dans `FauxFragments`, 6 points
+(sans attaque, `varie` 250 et 20 ms, `nourries` 250, 100 et 20 ms) ont été remesurés avec les
+binaires définitifs et donnent les mêmes résultats (dans le tableau, les plages couvrent les deux
+séries). Mesures hors du dépôt, dans la machine virtuelle : `~/banc-rid/mesures/`.
+
 ## Vérifications
 
-- `banc` : 11 tests, clippy sans avertissement, `cargo fmt` ; essais sur `mac80211_hwsim`
+- `banc` : 14 tests, clippy sans avertissement, `cargo fmt` ; essais sur `mac80211_hwsim`
   ci-dessus.
-- `rid-auth` : 15 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
+- `rid-auth` : 17 tests, clippy sans avertissement, `cargo fmt`. Compile sans std pour
   `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
 - `rid-trames` : 24 tests (oracle 7, format 17), clippy sans avertissement, `cargo fmt`.
   Compile sans std pour `riscv32imac-unknown-none-elf` et `thumbv7em-none-eabihf`.
@@ -632,6 +715,5 @@ Les mesures d'avant la parade ont été gardées hors du dépôt, dans
 
 ## Reste à faire
 
-- En option : protéger, dans la réserve, les morceaux qui correspondent à une tête (§2.3c.5),
-  puis relancer la campagne `deni`.
+- En option : la piste de §2.3c.6 contre les fausses têtes nourries.
 - L'étape 2.4 : comparaison avec DRIP, rédaction.

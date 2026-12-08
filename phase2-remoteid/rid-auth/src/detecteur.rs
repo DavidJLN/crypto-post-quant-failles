@@ -17,17 +17,22 @@
 //!    - les têtes, les morceaux arrivent dans n'importe quel ordre ;
 //!    - quand les places de têtes sont pleines, on évince celle qui a le moins de morceaux
 //!      correspondants dans la réserve (à égalité, la plus ancienne) : des fausses têtes sans
-//!      morceaux n'évincent pas une vraie tête déjà nourrie.
+//!      morceaux n'évincent pas une vraie tête déjà nourrie ;
+//!    - quand la réserve est pleine, on évince d'abord un morceau qu'aucune tête candidate
+//!      n'attend (le plus ancien), et seulement s'il n'y en a pas, le plus ancien de tous : des
+//!      faux morceaux au hasard ne chassent plus que d'autres morceaux au hasard.
 //! 2. **Vérification** : chaque trame bloc passe au récepteur TESLA de `tesla-rid`, avec comme
 //!    message les octets exacts de son Basic ID et de sa Location. Avant cela, l'identifiant du
 //!    Basic ID doit être celui de l'ancrage (`AutreIdentifiant` sinon).
 //!
 //! **Ce qui reste possible (déni de service)** : saturer la mémoire. Pour chasser les vrais
-//! morceaux de la réserve, il faut y injecter plus de [`RESERVE`] morceaux distincts par cycle
-//! d'ancrage. Pour évincer une vraie tête, il faut des fausses têtes qui ont au moins autant de
-//! morceaux qu'elle. Dans les deux cas, l'attaquant doit émettre plus que le drone : on se
-//! rapproche du brouillage. Avant la tête d'empreintes, un faux fragment toutes les 2 s
-//! suffisait (`RESULTATS-2.3.md`, §2.3c.4).
+//! morceaux de la réserve, il faut y injecter, par cycle d'ancrage, plus de [`RESERVE`]
+//! morceaux distincts ET attendus, donc entretenir aussi de fausses têtes qui les annoncent
+//! (sans jamais les compléter, sinon chacune coûte une vérification puis disparaît). Pour
+//! évincer une vraie tête, il faut des fausses têtes qui ont au moins autant de morceaux
+//! qu'elle. Dans les deux cas, l'attaquant doit émettre plus que le drone : on se rapproche du
+//! brouillage. Avant la tête d'empreintes, un faux fragment toutes les 2 s suffisait ; avec la
+//! tête seule, environ 8 faux morceaux au hasard par seconde (`RESULTATS-2.3.md`, §2.3c.4-5).
 
 use rid_trames::auth::{PageAuth, Reassembleur};
 use rid_trames::message::{BasicId, Message, Position, TypeMessage, type_de};
@@ -305,11 +310,12 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
             m.vu = compteur;
             return;
         }
-        // Une place libre, sinon celle du morceau le plus anciennement vu.
+        // Une place libre, sinon celle d'un morceau qu'aucune tête n'attend (le plus anciennement
+        // vu) ; s'il n'y en a pas, le plus anciennement vu de tous.
         let place = match self.reserve.iter().position(Option::is_none) {
             Some(p) => p,
             None => (0..RESERVE)
-                .min_by_key(|&i| self.reserve[i].map_or(0, |m| m.vu))
+                .min_by_key(|&i| self.reserve[i].map_or((false, 0), |m| (self.attendu(&m), m.vu)))
                 .unwrap_or(0),
         };
         let mut octets = [0u8; TAILLE_FRAGMENT];
@@ -338,6 +344,14 @@ impl<const CAPACITE: usize> Detecteur<CAPACITE> {
             .iter()
             .flatten()
             .find(|m| usize::from(m.n) == k && m.empreinte == *e)
+    }
+
+    /// Vrai si une tête candidate annonce l'empreinte du morceau `m`.
+    fn attendu(&self, m: &Morceau) -> bool {
+        self.tetes
+            .iter()
+            .flatten()
+            .any(|t| t.empreintes[usize::from(m.n) - 1] == m.empreinte)
     }
 
     /// Nombre de morceaux de la tête `t` présents dans la réserve.

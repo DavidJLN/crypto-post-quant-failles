@@ -39,6 +39,52 @@ pub fn faux_ancrage(graine: u64) -> [u8; rid_auth::TAILLE_ANCRAGE] {
     octets
 }
 
+/// Attaque « nourrie », trame n° `s` : (numéro du faux ancrage, numéro du fragment). Chaque faux
+/// ancrage envoie sa tête puis ses morceaux 1 à 16, jamais le 17e : ses morceaux sont
+/// « attendus » par une tête candidate, donc protégés dans la réserve du détecteur, et la tête
+/// n'est jamais complétée (une tête complète serait vérifiée, refusée et retirée). Un nouveau
+/// faux ancrage à chaque tour : les morceaux sont tous différents, chacun prend une place.
+pub fn fragment_nourri(s: u64) -> (u64, usize) {
+    let par_ancrage = rid_auth::NOMBRE_FRAGMENTS as u64 - 1;
+    (s / par_ancrage, (s % par_ancrage) as usize)
+}
+
+/// Les trois façons d'envoyer de faux fragments (mode `faux-fragments` de l'émetteur).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FauxFragments {
+    /// Un seul faux ancrage, cohérent : fragments 0 à 17 à tour de rôle.
+    Coherent,
+    /// `--varie` : un nouveau faux ancrage à chaque trame (morceaux tous différents).
+    Varie,
+    /// `--nourries` : voir [`fragment_nourri`].
+    Nourries,
+}
+
+impl FauxFragments {
+    /// Le mode choisi par les options `--varie` et `--nourries`, qui s'excluent.
+    pub fn depuis(varie: bool, nourries: bool) -> Result<Self, String> {
+        match (varie, nourries) {
+            (false, false) => Ok(Self::Coherent),
+            (true, false) => Ok(Self::Varie),
+            (false, true) => Ok(Self::Nourries),
+            (true, true) => Err("--varie et --nourries s'excluent".into()),
+        }
+    }
+
+    /// Trame n° `s` : (graine du faux ancrage, pour [`faux_ancrage`] ; numéro du fragment).
+    pub fn trame(self, graine: u64, s: u64) -> (u64, usize) {
+        let tour = (s % rid_auth::NOMBRE_FRAGMENTS as u64) as usize;
+        match self {
+            Self::Coherent => (graine, tour),
+            Self::Varie => (graine.wrapping_add(s), tour),
+            Self::Nourries => {
+                let (a, k) = fragment_nourri(s);
+                (graine.wrapping_add(a), k)
+            }
+        }
+    }
+}
+
 /// Rejoue chaque trame entendue, une seule fois, `retard_ms` plus tard.
 #[derive(Debug)]
 pub struct Rejoueur {
