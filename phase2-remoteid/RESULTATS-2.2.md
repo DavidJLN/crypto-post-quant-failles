@@ -165,7 +165,9 @@ mesurer sur microcontrôleur. Solution connue : garder des « points de reprise 
 
 - **Temps constant sur la cible** : vérifier avec cargo-checkct que la comparaison des étiquettes
   reste en temps constant une fois compilée (ARM d'abord, à cause du bug de binsec sur RISC-V).
+  *Fait en 2.3b (ARM, RISC-V, x86), voir [RESULTATS-2.3.md](RESULTATS-2.3.md).*
 - **Alarme « horloge suspecte »** dans le récepteur (point 4 ci-dessus). *Fait en 2.3a, voir [RESULTATS-2.3.md](RESULTATS-2.3.md).*
 - **Points de reprise** dans l'émetteur (coût de calcul). *Fait en 2.3a : démo en 4,5 s.*
 - **Lier l'identifiant** : vérifier que les messages authentifiés annoncent bien l'identifiant de
-  l'ancrage (au décodage des messages F3411).
+  l'ancrage (au décodage des messages F3411). *Fait en 2.3c.2 : le détecteur de `rid-auth`
+  compare le Basic ID à l'identifiant signé (`AutreIdentifiant` sinon).*

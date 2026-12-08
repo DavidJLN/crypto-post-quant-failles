@@ -1072,7 +1072,7 @@ qui résiste aux ordinateurs quantiques, tient dans le format radio existant et 
 microcontrôleur. Piste retenue : **TESLA** (des MAC dont la clé est révélée après coup), **ancré**
 par une seule signature **ML-DSA** par vol.
 
-> **Statut : étapes 2.1 à 2.4 terminées ; restent des options.** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
+> **Statut : phase 2 terminée (étapes 2.1 à 2.4 et leurs options retenues).** Sources lues ([`RESULTATS-2.1.md`](phase2-remoteid/RESULTATS-2.1.md)) ;
 > bibliothèque `tesla-rid` et simulateur de vol ([`RESULTATS-2.2.md`](phase2-remoteid/RESULTATS-2.2.md)) ;
 > alarme d'horloge, points de reprise et temps constant prouvé par binsec
 > ([`RESULTATS-2.3.md`](phase2-remoteid/RESULTATS-2.3.md)). Banc virtuel en service : sur de vraies
