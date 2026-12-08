@@ -676,10 +676,16 @@ Ce que disent ces chiffres :
   et morceaux), et non plus envoyer n'importe quoi. Un brouillage aveugle ou un émetteur bogué ne
   bloque plus l'amorçage. Contre un attaquant qui connaît le format, la parade reste la taille
   de la réserve (le seuil croît linéairement avec elle, §2.3c.5).
-- **Une piste, non faite** : limiter la place qu'une tête peut occuper dans la réserve, ou
-  évincer d'abord les morceaux des têtes les moins récemment rafraîchies. Le drone répète sa
-  vraie tête à chaque cycle ; un attaquant qui veut garder ses têtes en vie doit les répéter
-  aussi, ce qui multiplie ses trames par le nombre de têtes qu'il entretient.
+- **Pas de règle d'éviction de plus.** Évincer d'abord les morceaux des têtes les moins
+  récemment vues échouerait : l'attaquant envoie une nouvelle tête toutes les 17 trames, donc
+  toujours plus récente que la vraie, que le drone n'envoie qu'une fois par cycle ; en milieu de
+  cycle, ce sont les vrais morceaux qui sortiraient les premiers. Plus généralement, pendant
+  l'amorçage le détecteur doit garder des données qu'il ne peut pas encore authentifier, dans
+  une mémoire bornée : un attaquant qui émet plus que le drone peut toujours la remplir de
+  données plausibles. Une règle ne fait que relever ce qu'il doit fabriquer. Les vrais leviers
+  sont **la taille de la réserve** (le seuil croît linéairement avec elle, §2.3c.5) et
+  **l'ancrage obtenu hors radio** (par Internet ou un registre, comme DRIP), qui supprime
+  l'amorçage par radio et donc cette attaque : à examiner en 2.4.
 
 **Coût sur l'amorçage** (5 essais par valeur de n, comme en 2.3c.5) : aucun. Sans attaque, la
 réserve n'est jamais pleine, donc la règle ne s'applique pas.
@@ -715,5 +721,4 @@ séries). Mesures hors du dépôt, dans la machine virtuelle : `~/banc-rid/mesur
 
 ## Reste à faire
 
-- En option : la piste de §2.3c.6 contre les fausses têtes nourries.
-- L'étape 2.4 : comparaison avec DRIP, rédaction.
+- L'étape 2.4 : faite, voir [`RESULTATS-2.4.md`](RESULTATS-2.4.md).
