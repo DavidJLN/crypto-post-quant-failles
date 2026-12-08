@@ -1,0 +1,11 @@
+# Active AVX2 pour x86_64 : sntrup-kem choisit son code SIMD à la compilation
+# (`#[cfg(target_feature = "avx2")]`), voir Cargo.toml.
+#
+# Clé par triplet (et non `cfg(...)`) : scan-matrice.sh ajoute `-C symbol-mangling-version=v0`
+# via `--config target.<triplet>.rustflags`, et Cargo concatène les deux listes de la même clé.
+# Ne pas passer par RUSTFLAGS, qui remplacerait ce fichier sans prévenir.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+avx2"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "target-feature=+avx2"]

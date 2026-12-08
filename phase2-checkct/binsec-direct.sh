@@ -21,7 +21,7 @@ DELAI=${4:-120}
 INFO=${5:-instr}
 source ~/.cargo/env
 eval $(opam env --switch=checkct)
-OUTILS=$(dirname $(ls ~/.rustup/toolchains/*/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-objdump | head -1))
+OUTILS=$(dirname $(ls ~/.rustup/toolchains/*/lib/rustlib/*/bin/llvm-objdump | head -1))
 ISA=""; case "$B" in *thumb*) ISA="-isa armv7:thumb";; esac
 
 ls "$B".*.binsec >/dev/null 2>&1 || { echo "pas de script binsec à côté de $B : lancer d'abord cargo checkct run"; exit 1; }

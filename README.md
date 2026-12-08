@@ -131,7 +131,7 @@ Clang a transformé du code sûr en code avec un `if`, 2024).
 ```
 rust-crypto/
 ├── README.md              ← ce fichier
-├── .cargo/config.toml     ← à créer soi-même (non versionné) : compilation hors de OneDrive (voir §4)
+├── .cargo/config.toml     ← à créer soi-même (non versionné) : compilation hors des sources (voir §4)
 │
 ├── etape1-div/            ← ÉTAPE 1 : voir une division dans l'assembleur
 │   └── src/lib.rs            6 petites fonctions : division, Barrett, if, masque…
@@ -222,23 +222,147 @@ rust-crypto/
 
 ## 4. Installation
 
-### Pourquoi Linux (WSL) ?
+### Deux machines, deux systèmes
 
-Le projet se **compile sous Linux**, via **WSL** (le Linux intégré à Windows) :
-- les outils de suivi des données de l'étape 6 (Valgrind, binsec) n'existent que sous Linux ;
-- les binaires Linux (format ELF) sont les plus simples à analyser.
+Le projet a été commencé sous **Windows + WSL** (étapes 1 à 5, phase 2 jusqu'à 2.3c.5) et se poursuit
+depuis le 8 décembre 2026 sur un **Mac Apple Silicon**. Sur Mac, le travail se répartit en deux :
 
-Les **fichiers source** restent dans le dossier Windows (visibles dans l'Explorateur et
-sauvegardés par OneDrive). Les **fichiers compilés** (des milliers, régénérables) vont dans WSL,
-hors de OneDrive, grâce à un fichier `.cargo/config.toml` à la racine du projet.
+| Où | Quoi |
+|---|---|
+| **macOS, directement** | tout ce qui compile et teste du Rust : `ct-scan`, les harness des étapes 1 à 5, `tesla-rid`, `rid-trames`, `rid-auth`, `simulateur`, la compilation `no_std` pour RISC-V et ARM. Les scans visent des cibles Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) : on ne compile que des bibliothèques (`--lib`), sans édition de liens, donc sans éditeur de liens Linux. |
+| **une machine virtuelle Linux** | ce qui n'existe que sous Linux : **binsec** (sur lequel s'appuie cargo-checkct, `phase2-checkct/` et étape 2.3b) et le **banc** Remote ID (`mac80211_hwsim`, sockets `AF_PACKET`). |
 
-Ce fichier contient un chemin propre à chaque machine : il **n'est pas dans le dépôt Git**
-(`.gitignore`). Chacun le crée une fois, avant la première compilation, voir
-[« Créer la configuration Cargo »](#créer-la-configuration-cargo-avant-toute-compilation) plus bas.
+Les sources restent à un seul endroit, sur le Mac ; la machine virtuelle les voit par un dossier
+partagé. Les **fichiers compilés** (des milliers, régénérables) vont hors du dossier source, grâce à
+un fichier `.cargo/config.toml` à la racine du projet. Ce fichier contient un chemin propre à chaque
+machine : il **n'est pas dans le dépôt Git** (`.gitignore`, racine seulement : les `.cargo/` des
+sous-dossiers, comme `etape4-sntrup/avx2/.cargo/`, font partie du projet).
 
-### Mise en place (une seule fois)
+### Sur Mac (une seule fois)
 
-Dans PowerShell :
+Dans le Terminal :
+
+```bash
+# 1. Outils de compilation C d'Apple (clang, ar, git, python3 ; nécessaires à Capstone et à cc)
+xcode-select --install
+
+# 2. Rust (installeur officiel rustup), puis recharger l'environnement
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source ~/.cargo/env
+
+# 3. Le compilateur des résultats, les cibles et llvm-objdump
+rustup default 1.100.1
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu \
+                  riscv32imac-unknown-none-elf thumbv7em-none-eabihf
+rustup component add llvm-tools
+
+# 4. Les autres versions de rustc de l'étape 5 (1.85.0 : test de scan-matrice.sh),
+#    avec les deux cibles des scans
+for tc in 1.85.0 1.89.0 1.92.0 nightly; do
+  rustup toolchain install $tc --profile minimal \
+    --target x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+done
+
+# 5. Affichage d'assembleur et démêlage des symboles
+cargo install cargo-show-asm rustfilt
+
+# 6. La référence C du Remote ID (oracle des tests de rid-trames, émetteur du banc)
+mkdir -p ~/depots
+git clone https://github.com/opendroneid/opendroneid-core-c ~/depots/opendroneid-core-c
+```
+
+Puis la configuration Cargo, voir [« Créer la configuration Cargo »](#créer-la-configuration-cargo-avant-toute-compilation).
+
+Vérification :
+
+```bash
+(cd ct-scan && cargo build --release && bash test-scan-matrice.sh)  # 1.85.0, sntrup/avx2 compris
+bash ct-scan/non-regression.sh
+(cd phase2-remoteid/tesla-rid && cargo test)
+```
+
+### La machine virtuelle Linux (une seule fois)
+
+On utilise **Lima** : une machine virtuelle Ubuntu en ligne de commande, qui partage le dossier
+personnel du Mac **au même chemin** (`/Users/<nom>/...`). Elle est en ARM64, comme le Mac : pas
+d'émulation, binsec analyse quand même les binaires x86 et ARM.
+
+```bash
+# Sur le Mac
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"  # si Homebrew manque
+brew install lima
+limactl start --name=linux --cpus=4 --memory=8 --mount-writable template://ubuntu-lts
+limactl shell linux          # ouvre un terminal dans la machine virtuelle
+```
+
+Dans la machine virtuelle :
+
+```bash
+# 1. Outils système (build-essential fournit `cc`, l'éditeur de liens dont Rust a besoin)
+sudo apt update
+sudo apt install -y build-essential curl git python3 pkg-config iw opam libgmp-dev libmpfr-dev
+cc --version              # doit répondre ; sinon, la ligne précédente a échoué
+# Le module mac80211_hwsim : le noyau d'Ubuntu 26.04 sous Lima (7.0.0-44-generic) l'a déjà, et
+# le paquet linux-modules-extra n'existe pas pour lui. Sur un autre noyau, si la ligne suivante
+# échoue, installer d'abord `linux-modules-extra-$(uname -r)` (à part : un paquet introuvable fait
+# refuser toute une commande apt). On doit voir wlan0, wlan1 et wlan2 :
+sudo modprobe mac80211_hwsim radios=3 && iw dev | grep Interface && sudo modprobe -r mac80211_hwsim
+
+# 2. Rust (même version que sur le Mac)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source ~/.cargo/env
+rustup default 1.100.1
+rustup component add llvm-tools
+
+# 3. Fichiers compilés DANS la machine virtuelle : ils ne doivent pas se mélanger à ceux du Mac
+#    (cette variable passe avant le .cargo/config.toml partagé)
+echo 'export CARGO_TARGET_DIR=$HOME/cargo-target/rust-crypto' >> ~/.bashrc
+
+# 4. binsec et cargo-checkct (voir phase2-checkct/README.md ; 20 à 40 minutes)
+opam init -y --bare --disable-sandboxing
+opam switch create checkct ocaml-base-compiler.5.4.1
+eval $(opam env --switch=checkct)
+opam install -y binsec.0.11.3 unisim_archisec.0.0.14 bitwuzla-cxx
+cargo install --locked --git https://github.com/Ledger-Donjon/cargo-checkct cargo-checkct
+
+# 5. La référence C, dans la machine virtuelle aussi (build.rs la cherche dans ~/depots)
+mkdir -p ~/depots
+git clone https://github.com/opendroneid/opendroneid-core-c ~/depots/opendroneid-core-c
+```
+
+Ensuite, dans la machine virtuelle, `cd /Users/<nom>/projets/crypto-post-quant-failles` et les
+commandes du banc et de cargo-checkct s'utilisent telles qu'écrites dans les résultats (le mot
+« WSL » y désigne désormais cette machine virtuelle).
+
+### Créer la configuration Cargo (avant toute compilation)
+
+Sur la machine où l'on compile (le Mac ; sous Windows, le terminal WSL), à la racine du projet,
+**une seule fois** :
+
+```bash
+mkdir -p .cargo
+cat > .cargo/config.toml <<EOF
+# Fichiers compilés hors du dossier source (plus rapide, pas de synchronisation inutile).
+# Propre à cette machine : ce fichier n'est pas versionné (voir .gitignore).
+[build]
+target-dir = "$HOME/cargo-target/rust-crypto"
+EOF
+cat .cargo/config.toml    # vérifier : le chemin doit commencer par /Users/<nom>/ (ou /home/<nom>/)
+```
+
+Cargo ne comprend ni `~` ni `$HOME` dans ce fichier : il lui faut un chemin **complet**. C'est
+le terminal qui remplace `$HOME` par le vrai chemin au moment où il écrit le fichier.
+
+Si on oublie cette étape, tout fonctionne quand même, mais chaque dossier compilé reçoit un
+sous-dossier `target/` dans les sources (ignoré par Git ; sous Windows, OneDrive le synchronisait
+inutilement). Les scripts de `ct-scan` (`scan-matrice.sh`, `non-regression.sh`) ne dépendent pas de
+ce fichier : ils choisissent eux-mêmes leur dossier de compilation (`~/cargo-target/scan/`).
+
+### Historique : la mise en place sous Windows (WSL)
+
+Les résultats des étapes 1 à 5 et de la phase 2 jusqu'à 2.3c.5 ont été obtenus ainsi
+(**rustc 1.100.1**, Ubuntu sous WSL 2). Les sources étaient dans le dossier Windows (sauvegardé par
+OneDrive), la compilation dans WSL. Dans PowerShell :
 
 ```powershell
 # 1. WSL avec Ubuntu (si pas déjà installé ; redémarrage nécessaire)
@@ -254,39 +378,8 @@ wsl -e bash -lc "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh 
 wsl -e bash -lc "source ~/.cargo/env && rustup target add aarch64-unknown-linux-gnu && cargo install cargo-show-asm"
 ```
 
-Versions utilisées pour les résultats ci-dessous : **rustc 1.100.1**, Ubuntu sous WSL 2.
-
-### Ouvrir un terminal dans le projet
-
-```bash
-wsl
-cd /mnt/c/chemin/vers/le/projet
-```
-
-(`/mnt/c/...` est la façon dont Linux voit le disque `C:` de Windows.)
-
-### Créer la configuration Cargo (avant toute compilation)
-
-Depuis ce terminal WSL, à la racine du projet, **une seule fois** :
-
-```bash
-mkdir -p .cargo
-cat > .cargo/config.toml <<EOF
-# Fichiers compilés dans WSL, hors de OneDrive (plus rapide, pas de synchronisation inutile).
-# Propre à cette machine : ce fichier n'est pas versionné (voir .gitignore).
-[build]
-target-dir = "$HOME/cargo-target/rust-crypto"
-EOF
-cat .cargo/config.toml    # vérifier : le chemin doit commencer par /home/<votre nom>/
-```
-
-Cargo ne comprend ni `~` ni `$HOME` dans ce fichier : il lui faut un chemin **complet**. C'est
-le terminal qui remplace `$HOME` par le vrai chemin au moment où il écrit le fichier.
-
-Si on oublie cette étape, tout fonctionne quand même, mais chaque dossier compilé reçoit un
-sous-dossier `target/` dans OneDrive. Git l'ignore, mais OneDrive le synchronise inutilement.
-Les scripts de `ct-scan` (`scan-matrice.sh`, `non-regression.sh`) ne dépendent pas de ce fichier :
-ils choisissent eux-mêmes leur dossier de compilation (`~/cargo-target/scan/`).
+Puis, pour ouvrir un terminal dans le projet : `wsl`, puis `cd /mnt/c/chemin/vers/le/projet`
+(`/mnt/c/...` est la façon dont Linux voit le disque `C:` de Windows).
 
 ---
 
@@ -513,7 +606,7 @@ Trois nouveautés :
   routines. C'est ainsi qu'il trouve, dans la 0.5.5, `mul_mod_special` (`mul_mod.rs:16`).
 
 Résultat sur la 0.7.11 : 26 / 24 suspects (x86 / ARM, O3) sans exception, **0** avec les 7
-exceptions vérifiées. Les failles corrigées en 0.7.6 et 0.7.11 étaient des branchements (étape 6).
+exceptions vérifiées. Les failles corrigées en 0.7.6 et 0.7.11 étaient des branchements, que ct-scan ne cherche pas.
 Voir [`etape4-cryptobigint/RESULTATS.md`](etape4-cryptobigint/RESULTATS.md).
 
 ### Étape 4 (suite) : `sntrup-kem`, Streamlined NTRU Prime
@@ -545,7 +638,7 @@ l'exécution : le compilateur ne voit pas m comme une constante. Les autres divi
 des longueurs, et sur ⌈q/3⌉.
 
 **Bilan** : aucune division matérielle sur un secret dans sntrup-kem 0.1.0-rc.0, sur les trois
-chemins de code. Pour l'étape 6 (branchements), on note dès maintenant : la génération de clés
+chemins de code. Côté branchements (hors du champ de ct-scan), on note : la génération de clés
 recommence tant que g n'est pas inversible (un nombre d'essais secret, mais indépendant de la clé
 finale), et `decode_single` branche sur m (public).
 
@@ -576,7 +669,7 @@ compteur que le compilateur augmente de i + 1 à chaque tour. La borne de rejet 
 et le reste est du hachage (la même pile qu'ml-kem 0.3.4, déjà relue et contrôlée par
 `pile_de_hachage`).
 
-**Bilan** : aucune division matérielle sur un secret dans hqc-kem 0.1.0-rc.0. Pour l'étape 6 : le
+**Bilan** : aucune division matérielle sur un secret dans hqc-kem 0.1.0-rc.0. Côté branchements : le
 tirage par rejet (`if val < n_rej` sur des octets secrets) existe toujours, mais seulement dans keygen.
 Le chiffrement, où l'attaque de 2022 frappait, utilise une application modulaire sans rejet.
 
@@ -612,7 +705,7 @@ suspect dans les 12 configurations. Le bilan des exceptions a d'ailleurs repér�
 ne couvrait jamais rien seule : elle a été retirée.
 
 **Bilan** : aucune division sur un secret dans frodo-kem 0.1.0, ni dans la 0.2.0 en cours de
-développement. Pour l'étape 6 :
+développement. Côté branchements :
 - l'échantillonneur du bruit parcourt **toute** la table CDF pour chaque coefficient (pas de sortie
   anticipée) ;
 - le rejet implicite compare et sélectionne en temps constant (`ct_eq`, `ct_select`).
@@ -801,7 +894,7 @@ Analyse de `ml-dsa` : 2 versions × 2 architectures × 3 niveaux d'optimisation.
 4. **Les faux positifs existent**, mais ils s'expliquent : toutes les autres divisions portent sur
    des **longueurs** (taille d'un tableau, pas d'une boucle, découpage des blocs SHA-3).
 5. **Point à surveiller** : même corrigée, `decompose` contient un `if` sur une donnée secrète
-   (`if r_plus - r0 == Q - 1`). Il faudra vérifier à l'étape 6 s'il devient un vrai saut.
+   (`if r_plus - r0 == Q - 1`). ct-scan ne dit pas s'il devient un vrai saut (non vérifié).
 
 Analyse de `ml-kem` (même matrice) :
 
@@ -825,8 +918,8 @@ Analyse de `fips203` :
 | **0.5.0** (actuelle) | 0 suspect | 0 suspect | 0 suspect |
 
 **Bilan des deux implémentations actuelles de ML-KEM** (ml-kem 0.3.4 et fips203 0.5.0) : aucune
-division matérielle sur un secret. La prochaine question porte sur les branchements et les accès
-mémoire, c'est-à-dire l'étape 6.
+division matérielle sur un secret. Les branchements et les accès
+mémoire sont hors du champ de ct-scan (voir `phase2-checkct/` pour la génération de clés).
 
 Analyse de `fips204` (nombre de suspects, x86 / ARM) :
 
@@ -910,14 +1003,12 @@ Phase 1 (la phase 2 a sa propre feuille de route, [§9](#9-phase-2--authentifier
 
 | Étape | Contenu | État |
 |---|---|:-:|
-| 0 | Installation (WSL, Rust, cible ARM) | ✅ |
+| 0 | Installation (WSL, Rust, cible ARM ; puis Mac + machine virtuelle Linux, §4) | ✅ |
 | 1 | Voir une division dans l'assembleur | ✅ |
 | 2 | Reproduire la faille ml-dsa à la main | ✅ |
 | 3 | Scanner automatique `ct-scan` + test de non-régression | ✅ |
 | 4 | Étendre à d'autres crates : `ml-kem` ✅, `fips203` ✅, `fips204` ✅, `fips205` ✅, `slh-dsa` ✅, `libcrux` ✅, `crypto-bigint` ✅, `sntrup-kem` ✅ (3 chemins SIMD), `hqc-kem` ✅, `frodo-kem` ✅ (0.1.0 + dépôt) (+ 4 témoins historiques en non-régression) | ✅ |
 | 5 | Durcir l'outil : exceptions par numéro de ligne ✅, rapport SARIF ✅, critère `englobante` ✅, appels aux routines de division ✅, dépendances git + ml-kem `master` ✅, graphe d'appels (fonctions non inlinées) + critère `appelee` ✅, exceptions de hachage épinglées aux versions + `--bilan-exceptions` + contrôle des `Cargo.lock` ✅, 4 versions de rustc (1.89, 1.92, 1.100, nightly) + critère `appelants` ✅, slh-dsa `master` (hachage seulement) → 0.2.0 ✅ | ✅ |
-| 6 | Branchements et accès mémoire sur des secrets (suivi des données : Valgrind, cargo-checkct) | ⏳ |
-| 7 | Confirmation par la mesure : tests statistiques de temps (méthode *dudect*) | ⏳ |
 
 **Points chauds à examiner en priorité** dans la crypto post-quantique :
 - **ML-KEM** : la compression (`round(2^d / q · x)`, division par q : c'est KyberSlash), le
@@ -1124,7 +1215,7 @@ de vraies trames mais sans aucune onde émise.
 - Écrite tests d'abord, sur PC, puis appelée depuis du C par une interface FFI (l'émetteur du banc
   virtuel ; la même interface servirait pour le firmware de DroneSim).
 - L'ESP32-C5 est un processeur **RISC-V** : la comparaison des MAC doit être en temps constant, et
-  les outils de l'étape 6 (cargo-checkct) permettent de le vérifier sur le code machine réel.
+  cargo-checkct (`phase2-checkct/`) permet de le vérifier sur le code machine réel.
 
 ### Feuille de route
 

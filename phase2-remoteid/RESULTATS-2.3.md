@@ -88,8 +88,8 @@ un scénario 4 bis montre la limite :
 
 ## 2.3b Temps constant, prouvé par binsec (cargo-checkct)
 
-Réalisé le 7 décembre 2026, avec le même outillage que l'étape 6 de la phase 1
-(`phase2-checkct/`) : cargo-checkct 0.1.0, binsec 0.11.3, nightly-2026-10-06.
+Réalisé le 7 décembre 2026, avec le même outillage que
+`phase2-checkct/` : cargo-checkct 0.1.0, binsec 0.11.3, nightly-2026-10-06.
 
 ### Ce qui est secret, et donc ce qu'on vérifie
 

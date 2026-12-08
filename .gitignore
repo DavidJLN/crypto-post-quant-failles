@@ -1,6 +1,7 @@
-# Configuration Cargo propre à chaque machine (chemin du dossier de compilation dans WSL) :
-# chacun crée la sienne, voir README.md, section « Mise en place ».
-.cargo/
+# Configuration Cargo propre à chaque machine (chemin du dossier de compilation), à la racine
+# seulement : chacun crée la sienne, voir README.md, section « Mise en place ».
+# Les .cargo/ des sous-dossiers (ex. etape4-sntrup/avx2) font partie du projet et sont versionnés.
+/.cargo/
 
 # Fichiers compilés, si on compile un jour sans la configuration ci-dessus.
 target/
